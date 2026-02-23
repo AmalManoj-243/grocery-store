@@ -447,10 +447,8 @@ const UserAttendanceScreen = ({ navigation }) => {
         }
 
         showToastMessage('Check-out successful!');
-        setTodayAttendance({
-          ...todayAttendance,
-          checkOut: result.checkOutTime,
-        });
+        // Reset so user can check-in again (multiple check-in/out per day)
+        setTodayAttendance(null);
       } else {
         showToastMessage(result.error || 'Check-out failed');
       }
@@ -608,7 +606,7 @@ const UserAttendanceScreen = ({ navigation }) => {
   // =============================================
   const userName = verifiedEmployee?.name || currentUser?.name || currentUser?.user_name || currentUser?.login || 'User';
   const hasCheckedIn = todayAttendance && !todayAttendance.checkOut;
-  const hasCheckedOut = todayAttendance && todayAttendance.checkOut;
+  const hasCheckedOut = false; // Allow multiple check-in/out per day
 
   const getGreeting = () => {
     const hour = currentTime.getHours();

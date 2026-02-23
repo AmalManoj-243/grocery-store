@@ -795,14 +795,21 @@ export const getTodayAttendanceByEmployeeId = async (employeeId, employeeName) =
 
     const records = response.data?.result || [];
     if (records.length > 0) {
-      console.log('[Attendance] Found today attendance:', records[0]);
-      return {
-        id: records[0].id,
-        employeeId: records[0].employee_id?.[0],
-        employeeName: records[0].employee_id?.[1] || employeeName,
-        checkIn: odooUtcToLocalDisplay(records[0].check_in),
-        checkOut: odooUtcToLocalDisplay(records[0].check_out),
-      };
+      // Find the last OPEN attendance (no check_out) — supports multiple check-in/out per day
+      const openRecord = records.find(r => !r.check_out);
+      if (openRecord) {
+        console.log('[Attendance] Found open attendance:', openRecord.id);
+        return {
+          id: openRecord.id,
+          employeeId: openRecord.employee_id?.[0],
+          employeeName: openRecord.employee_id?.[1] || employeeName,
+          checkIn: odooUtcToLocalDisplay(openRecord.check_in),
+          checkOut: null,
+        };
+      }
+      // All records are closed — user can check-in again
+      console.log('[Attendance] All attendance records closed, ready for new check-in');
+      return null;
     }
 
     console.log('[Attendance] No attendance found for today');
