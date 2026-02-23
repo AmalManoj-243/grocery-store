@@ -109,7 +109,7 @@ const MarkAttendanceScreen = ({ navigation, route }) => {
             />
             <RoundedScrollContainer>
                 <FormInput label={'Date & Time'} editable={false} value={formatDate(date, 'yyyy-MM-dd')} />
-                <Button title={buttonTitle} onPress={handleMarkAttendance} disabled={isButtonDisabled} width={'80%'} alignSelf={'center'} loading={loading}/>
+                <Button title={buttonTitle} onPress={handleMarkAttendance} disabled={isButtonDisabled} width={'100%'} loading={loading}/>
             </RoundedScrollContainer>
         </SafeAreaView>
     );
