@@ -7,7 +7,7 @@ import { COLORS, FONT_FAMILY } from '@constants/theme';
 import { OverlayLoader } from '@components/Loader';
 import { showToastMessage } from '@components/Toast';
 import { useAuthStore } from '@stores/auth';
-import { checkInByEmployeeId, checkOutToOdoo, getTodayAttendanceByEmployeeId, getEmployeeByDeviceId, verifyAttendanceLocation, uploadAttendancePhoto, submitWfhRequest, getTodayApprovedWfh, wfhCheckIn, wfhCheckOut, getMyWfhRequests } from '@services/AttendanceService';
+import { checkInByEmployeeId, checkOutToOdoo, getTodayAttendanceByEmployeeId, getEmployeeByDeviceId, verifyEmployeePin, verifyAttendanceLocation, uploadAttendancePhoto, submitWfhRequest, getTodayApprovedWfh, wfhCheckIn, wfhCheckOut, getMyWfhRequests } from '@services/AttendanceService';
 import { MaterialIcons, Feather, Ionicons } from '@expo/vector-icons';
 import { Camera } from 'expo-camera';
 import * as LocalAuthentication from 'expo-local-authentication';
@@ -25,6 +25,7 @@ const UserAttendanceScreen = ({ navigation }) => {
   const [verifiedEmployee, setVerifiedEmployee] = useState(null);
   const [locationStatus, setLocationStatus] = useState(null);
   const [deviceId, setDeviceId] = useState(null);
+  const [pinInput, setPinInput] = useState('');
   const currentUser = useAuthStore(state => state.user);
 
   // Mode selection: null = choosing, 'office' = office attendance, 'wfh' = work from home
@@ -271,6 +272,48 @@ const UserAttendanceScreen = ({ navigation }) => {
     } catch (error) {
       console.error('Fingerprint auth error:', error);
       showToastMessage('Authentication failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // =============================================
+  // PIN VERIFICATION
+  // =============================================
+  const handlePinVerify = async () => {
+    if (!pinInput.trim()) {
+      showToastMessage('Please enter your PIN');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const userId = currentUser?.uid;
+      const result = await verifyEmployeePin(userId, pinInput.trim());
+
+      if (result.success) {
+        setIsVerified(true);
+        setVerifiedEmployee(result.employee);
+        setPinInput('');
+        showToastMessage(`Welcome, ${result.employee.name}!`);
+
+        if (attendanceMode === 'office') {
+          await loadTodayAttendanceForEmployee(result.employee.id, result.employee.name);
+        } else if (attendanceMode === 'wfh') {
+          const uid = result.employee.userId || currentUser?.uid;
+          if (uid) {
+            const wfhReq = await getTodayApprovedWfh(uid);
+            setTodayWfhRequest(wfhReq);
+            const requests = await getMyWfhRequests(uid);
+            setWfhRequests(requests);
+          }
+        }
+      } else {
+        showToastMessage(result.error || 'Invalid PIN');
+      }
+    } catch (error) {
+      console.error('PIN verification error:', error);
+      showToastMessage('PIN verification failed');
     } finally {
       setLoading(false);
     }
@@ -1052,7 +1095,7 @@ const UserAttendanceScreen = ({ navigation }) => {
           {/* Mode Selection */}
           {!attendanceMode && renderModeSelection()}
 
-          {/* Fingerprint Section (shown when mode selected but not yet verified) */}
+          {/* Fingerprint + PIN Section (shown when mode selected but not yet verified) */}
           {attendanceMode && !isVerified && (
             <View style={styles.pinSection}>
               <View style={styles.pinHeader}>
@@ -1066,6 +1109,40 @@ const UserAttendanceScreen = ({ navigation }) => {
                 </TouchableOpacity>
                 <Text style={styles.pinTitle}>Scan Fingerprint</Text>
                 <Text style={styles.pinSubtitle}>Tap to verify your identity</Text>
+              </View>
+
+              {/* OR Divider */}
+              <View style={styles.orDivider}>
+                <View style={styles.orLine} />
+                <Text style={styles.orText}>OR</Text>
+                <View style={styles.orLine} />
+              </View>
+
+              {/* PIN Input */}
+              <View style={styles.pinInputSection}>
+                <View style={styles.pinInputHeader}>
+                  <MaterialIcons name="dialpad" size={24} color={attendanceMode === 'wfh' ? '#2196F3' : COLORS.primaryThemeColor} />
+                  <Text style={styles.pinInputTitle}>Enter PIN</Text>
+                </View>
+                <TextInput
+                  style={styles.pinInputField}
+                  placeholder="Enter your PIN"
+                  placeholderTextColor={COLORS.gray}
+                  value={pinInput}
+                  onChangeText={setPinInput}
+                  keyboardType="number-pad"
+                  secureTextEntry
+                  maxLength={10}
+                />
+                <TouchableOpacity
+                  style={[styles.pinVerifyButton, { backgroundColor: attendanceMode === 'wfh' ? '#2196F3' : COLORS.primaryThemeColor }]}
+                  onPress={handlePinVerify}
+                  disabled={loading || !pinInput.trim()}
+                  activeOpacity={0.8}
+                >
+                  <MaterialIcons name="check" size={20} color={COLORS.white} />
+                  <Text style={styles.pinVerifyText}>Verify PIN</Text>
+                </TouchableOpacity>
               </View>
 
               {deviceId && (
@@ -1169,13 +1246,26 @@ const styles = StyleSheet.create({
 
   // Fingerprint
   pinSection: { backgroundColor: COLORS.white, padding: scale(24), borderRadius: scale(20), shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.08, shadowRadius: 12, elevation: 4 },
-  pinHeader: { alignItems: 'center', marginBottom: scale(24) },
+  pinHeader: { alignItems: 'center', marginBottom: scale(16) },
   pinTitle: { fontSize: scale(20), fontWeight: 'bold', color: COLORS.black, fontFamily: FONT_FAMILY.urbanistBold, marginBottom: 4 },
   pinSubtitle: { fontSize: scale(14), color: COLORS.gray, fontFamily: FONT_FAMILY.urbanistMedium },
   fingerprintButton: { width: scale(120), height: scale(120), borderRadius: scale(60), backgroundColor: '#F0F4FF', justifyContent: 'center', alignItems: 'center', marginBottom: scale(16), borderWidth: 3, borderColor: COLORS.primaryThemeColor, borderStyle: 'dashed' },
   deviceIdContainer: { backgroundColor: '#F8F9FA', borderRadius: scale(12), padding: scale(12), flexDirection: 'row', alignItems: 'center', marginTop: scale(16) },
   deviceIdLabel: { fontSize: scale(12), color: COLORS.gray, fontFamily: FONT_FAMILY.urbanistMedium, marginRight: 6 },
   deviceIdValue: { fontSize: scale(12), color: COLORS.black, fontFamily: FONT_FAMILY.urbanistBold, flex: 1 },
+
+  // OR Divider
+  orDivider: { flexDirection: 'row', alignItems: 'center', marginVertical: scale(16) },
+  orLine: { flex: 1, height: 1, backgroundColor: '#E0E0E0' },
+  orText: { fontSize: scale(14), fontWeight: 'bold', color: COLORS.gray, fontFamily: FONT_FAMILY.urbanistBold, marginHorizontal: scale(16) },
+
+  // PIN Input
+  pinInputSection: { marginBottom: scale(8) },
+  pinInputHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: scale(12) },
+  pinInputTitle: { fontSize: scale(16), fontWeight: 'bold', color: COLORS.black, fontFamily: FONT_FAMILY.urbanistBold, marginLeft: scale(8) },
+  pinInputField: { borderWidth: 1, borderColor: '#E0E0E0', borderRadius: scale(12), padding: scale(14), fontSize: scale(18), fontFamily: FONT_FAMILY.urbanistMedium, color: COLORS.black, backgroundColor: '#FAFAFA', textAlign: 'center', letterSpacing: 8, marginBottom: scale(12) },
+  pinVerifyButton: { borderRadius: scale(12), padding: scale(14), flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
+  pinVerifyText: { fontSize: scale(16), fontWeight: 'bold', color: COLORS.white, fontFamily: FONT_FAMILY.urbanistBold, marginLeft: scale(8) },
 
   // Details
   detailsSection: { flex: 1 },

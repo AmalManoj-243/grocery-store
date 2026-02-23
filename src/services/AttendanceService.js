@@ -422,18 +422,18 @@ export const getEmployeeByDeviceId = async (deviceId) => {
       return { success: false, error: 'No device records found' };
     }
 
-    // Fetch device records to find matching x_device_id
+    // Fetch device records to find matching device_id
     const deviceResponse = await axios.post(
       `${ODOO_BASE_URL}/web/dataset/call_kw`,
       {
         jsonrpc: '2.0',
         method: 'call',
         params: {
-          model: 'hr.employee.device',
+          model: 'employee.device',
           method: 'read',
           args: [allDeviceIds],
           kwargs: {
-            fields: ['id', 'x_device_id', 'employee_id'],
+            fields: ['id', 'device_id', 'employee_id'],
           },
         },
       },
@@ -443,7 +443,7 @@ export const getEmployeeByDeviceId = async (deviceId) => {
     const devices = deviceResponse.data?.result || [];
     console.log('[Attendance] Device records fetched:', devices.length);
 
-    const matchedDevice = devices.find((d) => d.x_device_id === deviceId);
+    const matchedDevice = devices.find((d) => d.device_id === deviceId);
 
     if (!matchedDevice) {
       console.log('[Attendance] No device record matches:', deviceId);
