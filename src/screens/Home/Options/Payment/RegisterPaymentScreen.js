@@ -73,6 +73,13 @@ const PaymentList = ({ paymentType, navigation }) => {
           <Text style={styles.subContent} numberOfLines={1}>Ref: {item.ref}</Text>
         ) : null}
 
+        {item.company_name ? (
+          <View style={styles.companyRow}>
+            <Icon name="domain" size={14} color="#888" />
+            <Text style={styles.companyText} numberOfLines={1}>{item.company_name}</Text>
+          </View>
+        ) : null}
+
         {item.location_name ? (
           <View style={styles.locationRow}>
             <Icon name="map-marker" size={14} color={COLORS.primaryThemeColor} />
@@ -199,6 +206,18 @@ const styles = StyleSheet.create({
     color: '#999',
     fontSize: 13,
     fontFamily: FONT_FAMILY.urbanistMedium,
+  },
+  companyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 4,
+  },
+  companyText: {
+    fontSize: 12,
+    fontFamily: FONT_FAMILY.urbanistMedium,
+    color: '#888',
+    marginLeft: 4,
+    flex: 1,
   },
   locationRow: {
     flexDirection: 'row',

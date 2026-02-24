@@ -70,7 +70,13 @@ const PaymentForm = ({ navigation, route }) => {
       try {
         const data = await fetchPaymentJournalsOdoo();
         if (data && data.length > 0) {
-          setJournals(data.map((j) => ({ id: j.id, label: `${j.name} (${j.type})`, type: j.type })));
+          setJournals(data.map((j) => ({
+            id: j.id,
+            label: j.company_name ? `${j.name} (${j.type}) - ${j.company_name}` : `${j.name} (${j.type})`,
+            type: j.type,
+            company_id: j.company_id,
+            company_name: j.company_name,
+          })));
         }
       } catch (err) {
         console.warn('Failed to load payment journals:', err?.message);

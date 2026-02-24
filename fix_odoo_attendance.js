@@ -18,27 +18,23 @@ function jsonRpc(url, params) {
     req.on('error', reject); req.write(data); req.end();
   });
 }
-
+async function call(model, method, args, kwargs = {}) {
+  const res = await jsonRpc(`${ODOO_URL}/web/dataset/call_kw`, { model, method, args, kwargs });
+  if (res.error) throw new Error(res.error.data?.message || JSON.stringify(res.error).substring(0, 300));
+  return res.result;
+}
 async function main() {
   await jsonRpc(`${ODOO_URL}/web/session/authenticate`, { db: DB, login: 'admin', password: 'admin' });
 
-  // Exact same call the app makes
-  const res = await jsonRpc(`${ODOO_URL}/web/dataset/call_kw`, {
-    model: 'product.enquiry',
-    method: 'search_read',
-    args: [[]],
-    kwargs: {
-      fields: ['id', 'name', 'date', 'type', 'customer_name', 'customer_no', 'sale_price', 'product_name', 'details', 'create_date', 'action_taken', 'validated'],
-      offset: 0,
-      limit: 50,
-      order: 'create_date desc',
-    },
+  // List ALL payments - no filters
+  console.log('=== ALL account.payment records ===');
+  const all = await call('account.payment', 'search_read', [[]], {
+    fields: ['id', 'name', 'partner_id', 'amount', 'date', 'state', 'payment_type', 'partner_type', 'journal_id', 'company_id', 'is_internal_transfer'],
+    order: 'id desc', limit: 20,
   });
-
-  if (res.error) {
-    console.log('ERROR:', JSON.stringify(res.error, null, 2));
-  } else {
-    console.log('Records:', JSON.stringify(res.result, null, 2));
-  }
+  console.log(`Total: ${all.length}`);
+  all.forEach(p => {
+    console.log(`ID:${p.id} | ${p.name} | ${p.partner_id?.[1] || 'N/A'} | ${p.amount} | ${p.state} | type:${p.payment_type} | partner_type:${p.partner_type} | company:${p.company_id?.[1]} | internal:${p.is_internal_transfer}`);
+  });
 }
 main().catch(e => console.error(e));

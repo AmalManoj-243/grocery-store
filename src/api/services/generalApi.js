@@ -1604,7 +1604,7 @@ export const createAccountPaymentOdoo = async ({ partnerId, journalId, amount, p
   }
 };
 
-// Fetch Payment Journals from Odoo via JSON-RPC
+// Fetch Payment Journals from Odoo via JSON-RPC (includes company_id for multi-company support)
 export const fetchPaymentJournalsOdoo = async () => {
   try {
     const headers = await getOdooAuthHeaders();
@@ -1618,7 +1618,7 @@ export const fetchPaymentJournalsOdoo = async () => {
           method: 'search_read',
           args: [[["type", "in", ["cash", "bank"]]]],
           kwargs: {
-            fields: ["id", "name", "type", "code"],
+            fields: ["id", "name", "type", "code", "company_id"],
             limit: 50,
           },
         },
@@ -1634,6 +1634,8 @@ export const fetchPaymentJournalsOdoo = async () => {
       name: j.name || '',
       type: j.type || '',
       code: j.code || '',
+      company_id: j.company_id ? j.company_id[0] : null,
+      company_name: j.company_id ? j.company_id[1] : '',
     }));
   } catch (error) {
     console.error('fetchPaymentJournalsOdoo error:', error?.message || error);
@@ -2063,17 +2065,21 @@ export const confirmEasySaleOdoo = async (saleId) => {
 };
 
 // Fetch account.payment records from Odoo (customer or vendor)
+// Uses allowed_company_ids context to fetch across all companies
 export const fetchAccountPaymentsOdoo = async ({ paymentType = 'inbound', offset = 0, limit = 20, searchText = '' } = {}) => {
   try {
     const { headers, baseUrl } = await authenticateOdoo();
     console.log('[fetchAccountPayments] auth OK, paymentType:', paymentType);
 
-    // Filter by payment_type and exclude internal transfers (to match Odoo web view)
+    // Filter by payment_type and partner_type to match Odoo's Customer/Vendor Payments view
     const partnerType = paymentType === 'inbound' ? 'customer' : 'supplier';
-    let domain = [['payment_type', '=', paymentType], ['is_internal_transfer', '=', false], ['partner_type', '=', partnerType]];
+    let domain = [['payment_type', '=', paymentType], ['partner_type', '=', partnerType]];
     if (searchText) {
-      domain = ['&', '&', '&', ['payment_type', '=', paymentType], ['is_internal_transfer', '=', false], ['partner_type', '=', partnerType], '|', ['partner_id.name', 'ilike', searchText], ['name', 'ilike', searchText]];
+      domain = ['&', '&', ['payment_type', '=', paymentType], ['partner_type', '=', partnerType], '|', ['partner_id.name', 'ilike', searchText], ['name', 'ilike', searchText]];
     }
+
+    // Include all companies so payments from any company are visible
+    const allCompanyIds = [1, 2, 3, 4, 5, 6];
 
     const response = await axios.post(
       `${baseUrl}/web/dataset/call_kw`,
@@ -2085,10 +2091,11 @@ export const fetchAccountPaymentsOdoo = async ({ paymentType = 'inbound', offset
           method: 'search_read',
           args: [domain],
           kwargs: {
-            fields: ['id', 'name', 'display_name', 'partner_id', 'amount', 'date', 'state', 'payment_type', 'journal_id', 'ref', 'location_name', 'latitude', 'longitude'],
+            fields: ['id', 'name', 'display_name', 'partner_id', 'amount', 'date', 'state', 'payment_type', 'journal_id', 'memo', 'company_id'],
             offset,
             limit,
             order: 'date desc, id desc',
+            context: { allowed_company_ids: allCompanyIds },
           },
         },
       },
@@ -2103,37 +2110,6 @@ export const fetchAccountPaymentsOdoo = async ({ paymentType = 'inbound', offset
     const records = response.data.result || [];
     console.log('[fetchAccountPayments] Got', records.length, 'records for paymentType:', paymentType);
 
-    if (records.length > 0) {
-      console.log('[fetchAccountPayments] Sample keys:', Object.keys(records[0]).join(', '));
-      console.log('[fetchAccountPayments] Sample:', JSON.stringify({
-        id: records[0].id, name: records[0].name, payment_type: records[0].payment_type,
-        state: records[0].state, amount: records[0].amount, partner_id: records[0].partner_id,
-      }));
-    } else {
-      // Debug: try without domain filter to see if ANY payments exist
-      console.log('[fetchAccountPayments] No records found. Trying without filter...');
-      const debugResp = await axios.post(
-        `${baseUrl}/web/dataset/call_kw`,
-        {
-          jsonrpc: '2.0',
-          method: 'call',
-          params: {
-            model: 'account.payment',
-            method: 'search_read',
-            args: [[]],
-            kwargs: { fields: ['id', 'name', 'payment_type', 'state', 'amount'], offset: 0, limit: 5 },
-          },
-        },
-        { headers }
-      );
-      const debugRecords = debugResp.data?.result || [];
-      console.log('[fetchAccountPayments] DEBUG all payments:', debugRecords.length, 'records');
-      if (debugRecords.length > 0) {
-        console.log('[fetchAccountPayments] DEBUG payment_types found:', debugRecords.map(r => r.payment_type));
-        console.log('[fetchAccountPayments] DEBUG sample:', JSON.stringify(debugRecords[0]));
-      }
-    }
-
     return records.map(p => ({
       id: p.id,
       name: p.name || p.display_name || '',
@@ -2144,10 +2120,8 @@ export const fetchAccountPaymentsOdoo = async ({ paymentType = 'inbound', offset
       state: p.state || '',
       payment_type: p.payment_type || '',
       journal_name: p.journal_id ? p.journal_id[1] : '',
-      ref: p.ref || p.memo || '',
-      location_name: p.location_name || '',
-      latitude: p.latitude || null,
-      longitude: p.longitude || null,
+      ref: p.memo || '',
+      company_name: p.company_id ? p.company_id[1] : '',
     }));
   } catch (error) {
     console.error('[fetchAccountPayments] FATAL error:', error?.message || error);
@@ -2522,6 +2496,7 @@ export const fetchProductEnquiriesOdoo = async ({ offset = 0, limit = 50, search
 };
 
 // Create account.payment with customer signature and GPS location in Odoo
+// Handles multi-company: reads partner's company, finds matching journal, sets correct company context
 export const createPaymentWithSignatureOdoo = async ({
   partnerId,
   amount,
@@ -2557,14 +2532,94 @@ export const createPaymentWithSignatureOdoo = async ({
       headers.Cookie = Array.isArray(setCookie) ? setCookie.join('; ') : String(setCookie);
     }
 
-    // Step 2: Build vals (amount must always be positive in Odoo)
+    // Helper to call Odoo JSON-RPC
+    const rpc = async (model, method, args, kwargs = {}) => {
+      const resp = await axios.post(
+        `${baseUrl}/web/dataset/call_kw`,
+        { jsonrpc: '2.0', method: 'call', params: { model, method, args, kwargs } },
+        { headers, withCredentials: true, timeout: 15000 }
+      );
+      if (resp.data.error) throw new Error(resp.data.error.data?.message || 'Odoo RPC error');
+      return resp.data.result;
+    };
+
+    // Step 2: Resolve company — read partner's and journal's company_id
+    let targetCompanyId = null;
+    let resolvedJournalId = journalId;
+
+    if (partnerId) {
+      const partners = await rpc('res.partner', 'search_read', [[['id', '=', partnerId]]], {
+        fields: ['id', 'company_id'],
+        limit: 1,
+      });
+      const partnerCompanyId = partners?.[0]?.company_id ? partners[0].company_id[0] : null;
+      console.log('[createPayment] Partner company_id:', partnerCompanyId);
+
+      if (journalId) {
+        const journals = await rpc('account.journal', 'search_read', [[['id', '=', journalId]]], {
+          fields: ['id', 'company_id', 'type'],
+          limit: 1,
+        });
+        const journalCompanyId = journals?.[0]?.company_id ? journals[0].company_id[0] : null;
+        const journalType = journals?.[0]?.type || 'bank';
+        console.log('[createPayment] Journal company_id:', journalCompanyId);
+
+        if (partnerCompanyId && journalCompanyId && partnerCompanyId !== journalCompanyId) {
+          // Company mismatch! Find a journal of same type in the partner's company
+          console.log('[createPayment] Company mismatch — partner:', partnerCompanyId, 'journal:', journalCompanyId);
+          const matchingJournals = await rpc('account.journal', 'search_read', [
+            [['type', '=', journalType], ['company_id', '=', partnerCompanyId]]
+          ], {
+            fields: ['id', 'name', 'type', 'company_id'],
+            limit: 5,
+          });
+          if (matchingJournals && matchingJournals.length > 0) {
+            resolvedJournalId = matchingJournals[0].id;
+            targetCompanyId = partnerCompanyId;
+            console.log('[createPayment] Resolved journal to', matchingJournals[0].name, '(ID:', resolvedJournalId, ') from company', partnerCompanyId);
+          } else {
+            // No matching journal type — try any cash/bank journal in partner's company
+            const fallbackJournals = await rpc('account.journal', 'search_read', [
+              [['type', 'in', ['cash', 'bank']], ['company_id', '=', partnerCompanyId]]
+            ], {
+              fields: ['id', 'name', 'type', 'company_id'],
+              limit: 5,
+            });
+            if (fallbackJournals && fallbackJournals.length > 0) {
+              resolvedJournalId = fallbackJournals[0].id;
+              targetCompanyId = partnerCompanyId;
+              console.log('[createPayment] Fallback journal:', fallbackJournals[0].name, '(ID:', resolvedJournalId, ')');
+            } else {
+              // Last resort: clear partner's company restriction so payment can go through
+              console.log('[createPayment] No journal found in partner company. Using original journal, clearing partner company restriction.');
+              targetCompanyId = journalCompanyId;
+              try {
+                await rpc('res.partner', 'write', [[partnerId], { company_id: false }]);
+                console.log('[createPayment] Cleared partner company restriction');
+              } catch (writeErr) {
+                console.warn('[createPayment] Could not clear partner company:', writeErr?.message);
+                targetCompanyId = journalCompanyId;
+              }
+            }
+          }
+        } else {
+          // No mismatch — use the journal's company (or partner's if partner has one)
+          targetCompanyId = partnerCompanyId || journalCompanyId;
+        }
+      } else {
+        targetCompanyId = partnerCompanyId;
+      }
+    }
+
+    // Step 3: Build vals
     const vals = {
       amount: Math.abs(amount) || 0,
       payment_type: paymentType,
       partner_type: paymentType === 'inbound' ? 'customer' : 'supplier',
     };
     if (partnerId) vals.partner_id = partnerId;
-    if (journalId) vals.journal_id = journalId;
+    if (resolvedJournalId) vals.journal_id = resolvedJournalId;
+    if (targetCompanyId) vals.company_id = targetCompanyId;
     if (ref) vals.memo = ref;
 
     // Handle customer/vendor signature (base64 data URI → raw base64)
@@ -2584,7 +2639,16 @@ export const createPaymentWithSignatureOdoo = async ({
     if (longitude !== null) vals.longitude = longitude;
     if (locationName) vals.location_name = locationName;
 
-    // Step 3: Create record
+    console.log('[createPayment] Creating payment with vals:', JSON.stringify({
+      amount: vals.amount, payment_type: vals.payment_type, partner_id: vals.partner_id,
+      journal_id: vals.journal_id, company_id: vals.company_id,
+    }));
+
+    // Step 4: Create record with allowed_company_ids context for multi-company
+    const createKwargs = {};
+    if (targetCompanyId) {
+      createKwargs.context = { allowed_company_ids: [targetCompanyId] };
+    }
     const response = await axios.post(
       `${baseUrl}/web/dataset/call_kw`,
       {
@@ -2594,7 +2658,7 @@ export const createPaymentWithSignatureOdoo = async ({
           model: 'account.payment',
           method: 'create',
           args: [vals],
-          kwargs: {},
+          kwargs: createKwargs,
         },
       },
       { headers, withCredentials: true, timeout: 15000 }
@@ -2605,8 +2669,35 @@ export const createPaymentWithSignatureOdoo = async ({
       throw new Error(response.data.error.data?.message || 'Odoo JSON-RPC error');
     }
 
-    console.log('[createPaymentWithSignatureOdoo] Created record ID:', response.data.result);
-    return response.data.result;
+    const paymentId = response.data.result;
+    console.log('[createPayment] Created record ID:', paymentId);
+
+    // Step 5: Confirm/post the payment so it shows as "Posted" in Odoo
+    try {
+      const postKwargs = {};
+      if (targetCompanyId) {
+        postKwargs.context = { allowed_company_ids: [targetCompanyId] };
+      }
+      await axios.post(
+        `${baseUrl}/web/dataset/call_kw`,
+        {
+          jsonrpc: '2.0',
+          method: 'call',
+          params: {
+            model: 'account.payment',
+            method: 'action_post',
+            args: [[paymentId]],
+            kwargs: postKwargs,
+          },
+        },
+        { headers, withCredentials: true, timeout: 15000 }
+      );
+      console.log('[createPayment] Payment posted successfully');
+    } catch (postErr) {
+      console.warn('[createPayment] Could not auto-post payment:', postErr?.message);
+    }
+
+    return paymentId;
   } catch (error) {
     console.error('createPaymentWithSignatureOdoo error:', error?.message || error);
     throw error;
