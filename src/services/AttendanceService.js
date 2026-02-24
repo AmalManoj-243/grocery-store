@@ -573,6 +573,55 @@ export const checkInToOdoo = async (userId) => {
     const checkInTime = formatDateForOdoo(new Date());
     console.log('[Attendance] Check-in time:', checkInTime);
 
+    // First check for any open attendance (no check_out) for this employee
+    // Odoo has a constraint preventing overlapping attendance records
+    const openCheckResponse = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          model: 'hr.attendance',
+          method: 'search_read',
+          args: [[
+            ['employee_id', '=', employee.id],
+            ['check_out', '=', false],
+          ]],
+          kwargs: {
+            fields: ['id', 'check_in'],
+            order: 'check_in desc',
+            limit: 1,
+          },
+        },
+      },
+      { headers }
+    );
+
+    const openRecords = openCheckResponse.data?.result || [];
+    if (openRecords.length > 0) {
+      // Auto-close the previous open attendance before creating a new one
+      const openRecord = openRecords[0];
+      console.log('[Attendance] Found open attendance ID:', openRecord.id, '- auto-closing it');
+
+      await axios.post(
+        `${ODOO_BASE_URL}/web/dataset/call_kw`,
+        {
+          jsonrpc: '2.0',
+          method: 'call',
+          params: {
+            model: 'hr.attendance',
+            method: 'write',
+            args: [[openRecord.id], {
+              check_out: checkInTime,
+            }],
+            kwargs: {},
+          },
+        },
+        { headers }
+      );
+      console.log('[Attendance] Auto-closed previous attendance');
+    }
+
     const response = await axios.post(
       `${ODOO_BASE_URL}/web/dataset/call_kw`,
       {
@@ -592,6 +641,12 @@ export const checkInToOdoo = async (userId) => {
     );
 
     console.log('[Attendance] Check-in response:', JSON.stringify(response.data, null, 2));
+
+    if (response.data?.error) {
+      const errMsg = response.data.error.data?.message || 'Failed to create attendance record';
+      console.error('[Attendance] Odoo error:', errMsg);
+      return { success: false, error: errMsg };
+    }
 
     if (response.data?.result) {
       return {
@@ -619,9 +674,60 @@ export const checkInByEmployeeId = async (employeeId, employeeName) => {
 
   try {
     const headers = await getOdooAuthHeaders();
-    const checkInTime = formatDateForOdoo(new Date());
+    const now = new Date();
+    const checkInTime = formatDateForOdoo(now);
     console.log('[Attendance] Check-in time:', checkInTime);
 
+    // First check for any open attendance (no check_out) for this employee
+    // Odoo has a constraint preventing overlapping attendance records
+    const openCheckResponse = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          model: 'hr.attendance',
+          method: 'search_read',
+          args: [[
+            ['employee_id', '=', employeeId],
+            ['check_out', '=', false],
+          ]],
+          kwargs: {
+            fields: ['id', 'check_in', 'check_out'],
+            order: 'check_in desc',
+            limit: 1,
+          },
+        },
+      },
+      { headers }
+    );
+
+    const openRecords = openCheckResponse.data?.result || [];
+    if (openRecords.length > 0) {
+      // Auto-close the previous open attendance before creating a new one
+      const openRecord = openRecords[0];
+      console.log('[Attendance] Found open attendance ID:', openRecord.id, '- auto-closing it');
+
+      await axios.post(
+        `${ODOO_BASE_URL}/web/dataset/call_kw`,
+        {
+          jsonrpc: '2.0',
+          method: 'call',
+          params: {
+            model: 'hr.attendance',
+            method: 'write',
+            args: [[openRecord.id], {
+              check_out: checkInTime,
+            }],
+            kwargs: {},
+          },
+        },
+        { headers }
+      );
+      console.log('[Attendance] Auto-closed previous attendance');
+    }
+
+    // Now create the new check-in
     const response = await axios.post(
       `${ODOO_BASE_URL}/web/dataset/call_kw`,
       {
@@ -641,6 +747,12 @@ export const checkInByEmployeeId = async (employeeId, employeeName) => {
     );
 
     console.log('[Attendance] Check-in response:', JSON.stringify(response.data, null, 2));
+
+    if (response.data?.error) {
+      const errMsg = response.data.error.data?.message || 'Failed to create attendance record';
+      console.error('[Attendance] Odoo error:', errMsg);
+      return { success: false, error: errMsg };
+    }
 
     if (response.data?.result) {
       return {

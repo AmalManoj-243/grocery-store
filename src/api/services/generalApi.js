@@ -742,7 +742,7 @@ export const fetchCategoriesOdoo = async ({ offset = 0, limit = 50, searchText =
           method: "search_read",
           args: [domain],
           kwargs: {
-            fields: ["id", "name", "parent_id", "sequence_no"],
+            fields: ["id", "name", "parent_id", "sequence_no", "image_128"],
             offset,
             limit,
             order: "name asc",
@@ -759,9 +759,8 @@ export const fetchCategoriesOdoo = async ({ offset = 0, limit = 50, searchText =
 
     const categories = response.data.result || [];
 
-    const baseUrl = (ODOO_BASE_URL || '').replace(/\/$/, '');
     const mapped = categories.map((c) => {
-      const imageUrl = `${baseUrl}/web/image?model=product.category&id=${c.id}&field=image_1920`;
+      const imageUrl = c.image_128 ? `data:image/png;base64,${c.image_128}` : null;
       const seq = c.sequence_no && c.sequence_no !== false ? parseInt(c.sequence_no, 10) : null;
       return {
         _id: c.id,
@@ -2069,13 +2068,13 @@ export const fetchAccountPaymentsOdoo = async ({ paymentType = 'inbound', offset
     const { headers, baseUrl } = await authenticateOdoo();
     console.log('[fetchAccountPayments] auth OK, paymentType:', paymentType);
 
-    // Use empty domain first to see ALL payments, then filter by payment_type
-    let domain = [['payment_type', '=', paymentType]];
+    // Filter by payment_type and exclude internal transfers (to match Odoo web view)
+    const partnerType = paymentType === 'inbound' ? 'customer' : 'supplier';
+    let domain = [['payment_type', '=', paymentType], ['is_internal_transfer', '=', false], ['partner_type', '=', partnerType]];
     if (searchText) {
-      domain = ['&', ['payment_type', '=', paymentType], '|', ['partner_id.name', 'ilike', searchText], ['name', 'ilike', searchText]];
+      domain = ['&', '&', '&', ['payment_type', '=', paymentType], ['is_internal_transfer', '=', false], ['partner_type', '=', partnerType], '|', ['partner_id.name', 'ilike', searchText], ['name', 'ilike', searchText]];
     }
 
-    // Use fields: [] to fetch ALL fields (avoids field name errors across Odoo versions)
     const response = await axios.post(
       `${baseUrl}/web/dataset/call_kw`,
       {
@@ -2086,7 +2085,7 @@ export const fetchAccountPaymentsOdoo = async ({ paymentType = 'inbound', offset
           method: 'search_read',
           args: [domain],
           kwargs: {
-            fields: [],
+            fields: ['id', 'name', 'display_name', 'partner_id', 'amount', 'date', 'state', 'payment_type', 'journal_id', 'ref', 'location_name', 'latitude', 'longitude'],
             offset,
             limit,
             order: 'date desc, id desc',
@@ -2463,6 +2462,61 @@ export const createProductEnquiryOdoo = async ({
     return response.data.result;
   } catch (error) {
     console.error('createProductEnquiryOdoo error:', error?.message || error);
+    throw error;
+  }
+};
+
+// Fetch all product enquiries from Odoo
+export const fetchProductEnquiriesOdoo = async ({ offset = 0, limit = 50, searchText = '' } = {}) => {
+  try {
+    let domain = [];
+    if (searchText && searchText.trim() !== '') {
+      const term = searchText.trim();
+      domain = ['|', '|',
+        ['product_name', 'ilike', term],
+        ['customer_name', 'ilike', term],
+        ['customer_no', 'ilike', term],
+      ];
+    }
+
+    const headers = await getOdooAuthHeaders();
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          model: 'product.enquiry',
+          method: 'search_read',
+          args: [domain],
+          kwargs: {
+            fields: ['id', 'date', 'type', 'customer_name', 'customer_no', 'sale_price', 'product_name', 'create_date'],
+            offset,
+            limit,
+            order: 'create_date desc',
+          },
+        },
+      },
+      { headers }
+    );
+
+    if (response.data.error) {
+      console.log('Odoo JSON-RPC error (product enquiries):', response.data.error);
+      throw new Error('Odoo JSON-RPC error');
+    }
+
+    const records = response.data.result || [];
+    return records.map((r) => ({
+      _id: r.id,
+      date: r.date || r.create_date,
+      type: r.type || '',
+      customer_name: r.customer_name || '',
+      customer_no: r.customer_no || '',
+      sale_price: r.sale_price || 0,
+      product_name: r.product_name || '',
+    }));
+  } catch (error) {
+    console.error('fetchProductEnquiriesOdoo error:', error);
     throw error;
   }
 };

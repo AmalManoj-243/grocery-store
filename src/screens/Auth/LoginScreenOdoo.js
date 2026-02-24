@@ -9,6 +9,7 @@ import {
   Alert,
   Linking,
   Platform,
+  Dimensions,
 } from "react-native";
 import { COLORS, FONT_FAMILY } from "@constants/theme";
 import { LogBox } from "react-native";
@@ -36,6 +37,9 @@ import { useCurrencyStore } from "@stores/currency";
 
 LogBox.ignoreLogs(["new NativeEventEmitter"]);
 LogBox.ignoreAllLogs();
+
+const { width: screenWidth, height: screenHeight } = Dimensions.get('window');
+const scale = (size) => Math.round((screenWidth / 390) * size);
 
 // 🔍 Check if URL looks like an Odoo server (accepts ngrok, http(s) hosts, or typical Odoo paths)
 const isOdooUrl = (url = "") => {
@@ -315,49 +319,50 @@ const LoginScreenOdoo = () => {
         <View style={imageContainer}>
           <Image
             source={require("@assets/images/header/logo_header.png")}
-            style={{ width: 300, height: 180, alignSelf: "center" }}
+            style={{ width: scale(280), height: scale(160), alignSelf: "center" }}
+            resizeMode="contain"
           />
         </View>
 
         <RoundedScrollContainer
           backgroundColor={COLORS.white}
-          paddingHorizontal={15}
-          borderTopLeftRadius={40}
-          borderTopRightRadius={40}
+          paddingHorizontal={scale(15)}
+          borderTopLeftRadius={scale(40)}
+          borderTopRightRadius={scale(40)}
         >
-          <View style={{ paddingTop: 50 }}>
-            <View style={{ marginVertical: 5, marginHorizontal: 10 }}>
-              <View style={{ marginTop: 0, marginBottom: 15 }}>
+          <View style={{ paddingTop: scale(40) }}>
+            <View style={{ marginVertical: scale(5), marginHorizontal: scale(10) }}>
+              <View style={{ marginTop: 0, marginBottom: scale(15) }}>
                 {/* Hints */}
                 <Text
                   style={{
-                    fontSize: 13,
+                    fontSize: scale(13),
                     fontFamily: FONT_FAMILY.urbanistSemiBold,
                     color: COLORS.grey,
                     textAlign: "center",
-                    marginBottom: 5,
+                    marginBottom: scale(5),
                   }}
                 >
                   Leave Server URL empty to use UAE default:
                 </Text>
                 <Text
                   style={{
-                    fontSize: 13,
+                    fontSize: scale(13),
                     fontFamily: FONT_FAMILY.urbanistBold,
                     color: COLORS.primaryThemeColor,
                     textAlign: "center",
-                    marginBottom: 5,
+                    marginBottom: scale(5),
                   }}
                 >
                   {API_BASE_URL}
                 </Text>
                 <Text
                   style={{
-                    fontSize: 12,
+                    fontSize: scale(12),
                     fontFamily: FONT_FAMILY.urbanistSemiBold,
                     color: COLORS.grey,
                     textAlign: "center",
-                    marginBottom: 15,
+                    marginBottom: scale(15),
                   }}
                 >
                   For Odoo login, enter URL like: {DEFAULT_ODOO_BASE_URL}
@@ -365,7 +370,7 @@ const LoginScreenOdoo = () => {
 
                 <Text
                   style={{
-                    fontSize: 25,
+                    fontSize: scale(25),
                     fontFamily: FONT_FAMILY.urbanistBold,
                     color: "#2e2a4f",
                     textAlign: "center",
@@ -431,7 +436,7 @@ const LoginScreenOdoo = () => {
                 <Text
                   style={{
                     fontFamily: FONT_FAMILY.urbanistBold,
-                    fontSize: 15,
+                    fontSize: scale(15),
                   }}
                 >
                   I agree to the Privacy Policy
@@ -449,7 +454,7 @@ const LoginScreenOdoo = () => {
                   flexDirection: "row",
                   alignItems: "center",
                   justifyContent: "center",
-                  marginTop: 15,
+                  marginTop: scale(15),
                 }}
               >
                 <Checkbox
@@ -460,7 +465,7 @@ const LoginScreenOdoo = () => {
                 <Text
                   style={{
                     fontFamily: FONT_FAMILY.urbanistMedium,
-                    fontSize: 14,
+                    fontSize: scale(14),
                     color: COLORS.grey,
                   }}
                 >
@@ -478,26 +483,26 @@ const LoginScreenOdoo = () => {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    paddingTop: 10,
+    paddingTop: scale(10),
   },
   tinyLogo: {
-    width: 200,
-    height: 200,
+    width: scale(200),
+    height: scale(200),
   },
   imageContainer: {
     alignItems: "center",
-    marginBottom: "20%",
+    marginBottom: screenHeight * 0.05,
   },
   bottom: {
     alignItems: "center",
-    marginTop: 10,
+    marginTop: scale(10),
   },
   label: {
-    marginVertical: 5,
-    fontSize: 14,
+    marginVertical: scale(5),
+    fontSize: scale(14),
     color: COLORS.grey,
-    marginLeft: 180,
-    marginTop: 15,
+    marginLeft: scale(180),
+    marginTop: scale(15),
   },
 });
 
