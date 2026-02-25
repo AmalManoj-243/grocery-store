@@ -1,18 +1,17 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { View } from 'react-native';
+import React, { useCallback, useState } from 'react';
+import { View, ActivityIndicator } from 'react-native';
 import { SafeAreaView, RoundedContainer } from '@components/containers';
 import { VerticalScrollableCalendar } from '@components/Calendar';
 import { NavigationHeader } from '@components/Header';
 import { ConfirmationModal, RulesModal } from '@components/Modal';
 import { Button, FABButton } from '@components/common/Button';
-import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { useFocusEffect } from '@react-navigation/native';
 import { useDataFetching } from '@hooks';
 import { fetchVisitPlan } from '@api/services/generalApi';
 import { FlashList } from '@shopify/flash-list';
 import VisitPlanList from './VisitPlanList';
 import { formatData } from '@utils/formatters';
 import { EmptyState } from '@components/common/empty';
-import AnimatedLoader from '@components/Loader/AnimatedLoader';
 import { formatDate } from 'date-fns';
 import { useAuthStore } from '@stores/auth';
 import { showToast } from '@utils/common';
@@ -20,7 +19,6 @@ import { put } from '@api/services/utils';
 import { COLORS } from '@constants/theme';
 
 const VisitsPlanScreen = ({ navigation }) => {
-    const isFocused = useNavigation();
     const currentUserId = useAuthStore(state => state.user?.related_profile?._id);
     const [isVisible, setIsVisible] = useState(false);
     const [date, setDate] = useState(new Date());
@@ -39,12 +37,6 @@ const VisitsPlanScreen = ({ navigation }) => {
             fetchData({ date: formattedDate, employeeId: currentUserId });
         }, [date])
     );
-
-    useEffect(() => {
-        if (isFocused) {
-            fetchData({ date: formattedDate, employeeId: currentUserId });
-        }
-    }, [isFocused, date]);
 
     const handleLoadMore = () => {
         fetchMoreData({ date: formattedDate, employeeId: currentUserId });
@@ -73,10 +65,9 @@ const VisitsPlanScreen = ({ navigation }) => {
             onEndReachedThreshold={0.2}
             ListFooterComponent={
                 loading && (
-                    <AnimatedLoader
-                        visible={loading}
-                        animationSource={require('@assets/animations/loading.json')}
-                    />
+                    <View style={{ paddingVertical: 20, alignItems: 'center' }}>
+                        <ActivityIndicator size="large" color={COLORS.primaryThemeColor} />
+                    </View>
                 )
             }
             estimatedItemSize={100}

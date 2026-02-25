@@ -17,6 +17,7 @@ import Toast from 'react-native-toast-message';
 import { OverlayLoader } from '@components/Loader';
 import {
   fetchPaymentJournalsOdoo,
+  fetchCompaniesOdoo,
   createPaymentWithSignatureOdoo,
 } from '@api/services/generalApi';
 
@@ -54,6 +55,9 @@ const PaymentForm = ({ navigation, route }) => {
   const [errors, setErrors] = useState({});
 
   // --- Dropdown State ---
+  const [company, setCompany] = useState(null);
+  const [companies, setCompanies] = useState([]);
+  const [allJournals, setAllJournals] = useState([]);
   const [journals, setJournals] = useState([]);
   const [isDropdownVisible, setIsDropdownVisible] = useState(false);
   const [dropdownType, setDropdownType] = useState(null);
@@ -63,29 +67,47 @@ const PaymentForm = ({ navigation, route }) => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
 
-  // --- Fetch payment journals on mount ---
+  // --- Fetch companies and payment journals on mount ---
   useEffect(() => {
-    const loadJournals = async () => {
+    const loadData = async () => {
       setIsLoading(true);
       try {
-        const data = await fetchPaymentJournalsOdoo();
-        if (data && data.length > 0) {
-          setJournals(data.map((j) => ({
-            id: j.id,
-            label: j.company_name ? `${j.name} (${j.type}) - ${j.company_name}` : `${j.name} (${j.type})`,
-            type: j.type,
-            company_id: j.company_id,
-            company_name: j.company_name,
-          })));
-        }
+        const [journalData, companyData] = await Promise.all([
+          fetchPaymentJournalsOdoo(),
+          fetchCompaniesOdoo().catch(() => []),
+        ]);
+        const journalItems = (journalData || []).map((j) => ({
+          id: j.id,
+          label: j.company_name ? `${j.name} (${j.type}) - ${j.company_name}` : `${j.name} (${j.type})`,
+          type: j.type,
+          company_id: j.company_id,
+          company_name: j.company_name,
+        }));
+        setAllJournals(journalItems);
+        setJournals(journalItems);
+        setCompanies(companyData.map(c => ({ id: c.id, label: c.name })));
       } catch (err) {
-        console.warn('Failed to load payment journals:', err?.message);
+        console.warn('Failed to load payment data:', err?.message);
       } finally {
         setIsLoading(false);
       }
     };
-    loadJournals();
+    loadData();
   }, []);
+
+  // --- Filter journals when company changes ---
+  useEffect(() => {
+    if (company) {
+      const filtered = allJournals.filter(j => j.company_id === company.id);
+      setJournals(filtered);
+      // Reset journal if it doesn't belong to the selected company
+      if (journal && journal.company_id !== company.id) {
+        setJournal(null);
+      }
+    } else {
+      setJournals(allJournals);
+    }
+  }, [company, allJournals]);
 
   // --- Update partner from route params (when returning from CustomerScreen) ---
   useEffect(() => {
@@ -181,7 +203,10 @@ const PaymentForm = ({ navigation, route }) => {
 
   // --- Dropdown handler ---
   const handleDropdownSelect = (item) => {
-    if (dropdownType === 'Payment Type') {
+    if (dropdownType === 'Company') {
+      setCompany(item);
+      setJournal(null); // Reset journal when company changes
+    } else if (dropdownType === 'Payment Type') {
       setPaymentType(item);
     } else if (dropdownType === 'Journal') {
       setJournal(item);
@@ -191,6 +216,7 @@ const PaymentForm = ({ navigation, route }) => {
   };
 
   const getDropdownItems = () => {
+    if (dropdownType === 'Company') return companies;
     if (dropdownType === 'Payment Type') return PAYMENT_TYPES;
     if (dropdownType === 'Journal') return journals;
     return [];
@@ -249,6 +275,16 @@ const PaymentForm = ({ navigation, route }) => {
             required
             value={format(paymentDate, 'yyyy-MM-dd')}
             onPress={() => setIsDatePickerVisible(true)}
+          />
+
+          {/* Company */}
+          <FormInput
+            label="Company"
+            placeholder="Select Company"
+            dropIcon="menu-down"
+            editable={false}
+            value={company?.label || ''}
+            onPress={() => toggleDropdown('Company')}
           />
 
           {/* Journal */}
