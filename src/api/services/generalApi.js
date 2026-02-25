@@ -558,10 +558,11 @@ export const fetchProductsOdoo = async ({ offset, limit, searchText, categoryId 
             fields: [
               "id",
               "name",
-              "list_price",   // selling price
-              "default_code", // internal reference
-              "uom_id",       // many2one [id, name]
-              "image_128",    // product image
+              "list_price",      // selling price
+              "standard_price",  // cost price
+              "default_code",    // internal reference
+              "uom_id",          // many2one [id, name]
+              "image_128",       // product image
             ],
             limit: odooLimit,
             order: "name asc",
@@ -592,6 +593,7 @@ export const fetchProductsOdoo = async ({ offset, limit, searchText, categoryId 
         product_name: p.name || "",
         image_url: imageUrl,
         price: p.list_price || 0,
+        standard_price: p.standard_price || 0,
         code: p.default_code || "",
         uom: p.uom_id
           ? { uom_id: p.uom_id[0], uom_name: p.uom_id[1] }
@@ -917,55 +919,32 @@ export const fetchAuditing = async ({ offset, limit }) => {
   }
 };
 
-// Fetch auditing records from Odoo via JSON-RPC
+// Fetch auditing records from Odoo via JSON-RPC (audit.transaction model)
 export const fetchAuditingOdoo = async ({ offset = 0, limit = 50 } = {}) => {
-  const baseUrl = (ODOO_BASE_URL || '').replace(/\/$/, '');
   try {
-    // Authenticate
-    const loginResponse = await axios.post(
-      `${baseUrl}/web/session/authenticate`,
-      {
-        jsonrpc: '2.0',
-        method: 'call',
-        params: {
-          db: DEFAULT_ODOO_DB,
-          login: DEFAULT_USERNAME,
-          password: DEFAULT_PASSWORD,
-        },
-      },
-      { headers: { 'Content-Type': 'application/json' }, withCredentials: true }
-    );
-    if (loginResponse.data.error) {
-      throw new Error('Odoo authentication failed');
-    }
-    const setCookie = loginResponse.headers['set-cookie'] || loginResponse.headers['Set-Cookie'];
-    const headers = { 'Content-Type': 'application/json' };
-    if (setCookie) {
-      headers.Cookie = Array.isArray(setCookie) ? setCookie.join('; ') : String(setCookie);
-    }
-
+    const headers = await getOdooAuthHeaders();
     const response = await axios.post(
-      `${baseUrl}/web/dataset/call_kw`,
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
       {
         jsonrpc: '2.0',
         method: 'call',
         params: {
-          model: 'transaction.auditing',
+          model: 'audit.transaction',
           method: 'search_read',
           args: [[]],
           kwargs: {
             fields: [
-              'id', 'sequence_no', 'date', 'customer_name', 'supplier_name',
-              'inv_sequence_no', 'amount', 'collection_type_name',
-              'warehouse_name', 'sales_person_name', 'chart_of_accounts_name',
+              'id', 'transaction_ref', 'transaction_date', 'partner_id',
+              'audit_account_type', 'amount_total', 'amount_untaxed',
+              'state', 'salesperson_id',
             ],
             offset,
             limit,
-            order: 'create_date desc',
+            order: 'transaction_date desc, id desc',
           },
         },
       },
-      { headers, withCredentials: true, timeout: 15000 }
+      { headers, timeout: 15000 }
     );
 
     if (response.data.error) {
@@ -975,16 +954,17 @@ export const fetchAuditingOdoo = async ({ offset = 0, limit = 50 } = {}) => {
     const records = response.data.result || [];
     return records.map(r => ({
       _id: r.id,
-      sequence_no: r.sequence_no || '',
-      date: r.date || '',
-      customer_name: r.customer_name || '',
-      supplier_name: r.supplier_name || '',
-      inv_sequence_no: r.inv_sequence_no || '',
-      amount: r.amount || 0,
-      collection_type_name: r.collection_type_name || '',
-      chart_of_accounts_name: r.chart_of_accounts_name || '',
-      warehouse_name: r.warehouse_name || '',
-      sales_person_name: r.sales_person_name || '',
+      sequence_no: r.transaction_ref || '',
+      date: r.transaction_date || '',
+      customer_name: Array.isArray(r.partner_id) ? r.partner_id[1] : '',
+      supplier_name: '',
+      inv_sequence_no: r.transaction_ref || '',
+      amount: r.amount_total || 0,
+      collection_type_name: r.audit_account_type || '',
+      chart_of_accounts_name: '',
+      warehouse_name: '',
+      sales_person_name: Array.isArray(r.salesperson_id) ? r.salesperson_id[1] : '',
+      state: r.state || 'draft',
     }));
   } catch (error) {
     console.error('fetchAuditingOdoo error:', error?.message || error);
@@ -992,124 +972,90 @@ export const fetchAuditingOdoo = async ({ offset = 0, limit = 50 } = {}) => {
   }
 };
 
-// Create a Transaction Auditing record in Odoo via JSON-RPC
+// Create a Transaction Auditing record in Odoo via JSON-RPC (audit.transaction model)
 export const createAuditingOdoo = async (auditingData) => {
-  const baseUrl = (ODOO_BASE_URL || '').replace(/\/$/, '');
   try {
-    // Step 1: Authenticate
-    const loginResponse = await axios.post(
-      `${baseUrl}/web/session/authenticate`,
-      {
-        jsonrpc: '2.0',
-        method: 'call',
-        params: {
-          db: DEFAULT_ODOO_DB,
-          login: DEFAULT_USERNAME,
-          password: DEFAULT_PASSWORD,
-        },
-      },
-      { headers: { 'Content-Type': 'application/json' }, withCredentials: true }
-    );
-    if (loginResponse.data.error) {
-      throw new Error('Odoo authentication failed');
+    // Build vals for audit.transaction model
+    const vals = {};
+    if (auditingData.move_id) vals.move_id = Number(auditingData.move_id);
+    if (auditingData.customer_signature) {
+      vals.customer_signature = auditingData.customer_signature.replace(/^data:image\/[^;]+;base64,/, '');
     }
-    const setCookie = loginResponse.headers['set-cookie'] || loginResponse.headers['Set-Cookie'];
-    const headers = { 'Content-Type': 'application/json' };
-    if (setCookie) {
-      headers.Cookie = Array.isArray(setCookie) ? setCookie.join('; ') : String(setCookie);
+    if (auditingData.customer_signed_by) vals.customer_signed_by = String(auditingData.customer_signed_by);
+    if (auditingData.customer_signed_date) vals.customer_signed_date = String(auditingData.customer_signed_date);
+    if (auditingData.cashier_signature) {
+      vals.cashier_signature = auditingData.cashier_signature.replace(/^data:image\/[^;]+;base64,/, '');
+    }
+    if (auditingData.cashier_signed_by) vals.cashier_signed_by = String(auditingData.cashier_signed_by);
+    if (auditingData.cashier_signed_date) vals.cashier_signed_date = String(auditingData.cashier_signed_date);
+    if (auditingData.is_courier != null) vals.is_courier = Boolean(auditingData.is_courier);
+    if (auditingData.courier_proof) {
+      vals.courier_proof = auditingData.courier_proof.replace(/^data:image\/[^;]+;base64,/, '');
     }
 
-    // Step 2: Build vals from auditingData
-    const vals = {
-      date: auditingData.date || false,
-      amount: auditingData.amount || 0,
-      un_taxed_amount: auditingData.un_taxed_amount || 0,
-      advance_paid_amount: auditingData.advance_paid_amount || 0,
-      remarks: auditingData.remarks || false,
-      customer_id: auditingData.customer_id || false,
-      customer_name: auditingData.customer_name || false,
-      supplier_id: auditingData.supplier_id || false,
-      supplier_name: auditingData.supplier_name || false,
-      invoice_id: auditingData.invoice_id || false,
-      inv_sequence_no: auditingData.inv_sequence_no || false,
-      register_payment_id: auditingData.register_payment_id || false,
-      register_payment_sequence_no: auditingData.register_payment_sequence_no || false,
-      collection_type_id: auditingData.collection_type_id || false,
-      collection_type_name: auditingData.collection_type_name || false,
-      bussiness_type_id: auditingData.bussiness_type_id || false,
-      chq_no: auditingData.chq_no || false,
-      chq_date: auditingData.chq_date || false,
-      chq_type: auditingData.chq_type || false,
-      cheque_transaction_type: auditingData.cheque_transaction_type || false,
-      chart_of_accounts_id: auditingData.chart_of_accounts_id || false,
-      chart_of_accounts_name: auditingData.chart_of_accounts_name || false,
-      online_transaction_type: auditingData.online_transaction_type || false,
-      online_status: auditingData.online_status || false,
-      ledger_id: auditingData.ledger_id || false,
-      ledger_name: auditingData.ledger_name || false,
-      ledger_type: auditingData.ledger_type || false,
-      ledger_display_name: auditingData.ledger_display_name || false,
-      employee_ledger_id: auditingData.employee_ledger_id || false,
-      employee_ledger_name: auditingData.employee_ledger_name || false,
-      employee_ledger_display_name: auditingData.employee_ledger_display_name || false,
-      warehouse_id: auditingData.warehouse_id || false,
-      warehouse_name: auditingData.warehouse_name || false,
-      scanned_warehouse_id: auditingData.scanned_warehouse_id || false,
-      to_warehouse_id: auditingData.to_warehouse_id || false,
-      to_warehouse_name: auditingData.to_warehouse_name || false,
-      sales_person_id: auditingData.sales_person_id || false,
-      sales_person_name: auditingData.sales_person_name || false,
-      company_id_ref: auditingData.company_id || false,
-      company_name: auditingData.company_name || false,
-      service_amount: auditingData.service_amount || 0,
-      service_product_amount: auditingData.service_product_amount || 0,
-      service_product_cost: auditingData.service_product_cost || 0,
-      is_estimation: auditingData.is_estimation || false,
+    console.log('[createAuditingOdoo] Creating with move_id:', vals.move_id, 'fields:', Object.keys(vals).join(', '));
+
+    // Helper to make the create call
+    const doCreate = async (hdrs) => {
+      return axios.post(
+        `${ODOO_BASE_URL}/web/dataset/call_kw`,
+        {
+          jsonrpc: '2.0',
+          method: 'call',
+          params: {
+            model: 'audit.transaction',
+            method: 'create',
+            args: [vals],
+            kwargs: {},
+          },
+        },
+        { headers: hdrs }
+      );
     };
 
-    // Handle customer/vendor signature (base64 data URI → raw base64)
-    if (auditingData.customer_vendor_signature) {
-      const sigMatch = auditingData.customer_vendor_signature.match(/^data:image\/[^;]+;base64,(.+)$/);
-      vals.customer_vendor_signature = sigMatch ? sigMatch[1] : auditingData.customer_vendor_signature;
-    }
+    // Step 1: Try with stored session cookie
+    let headers = await getOdooAuthHeaders();
+    let response = await doCreate(headers);
 
-    // Handle attachments
-    const attachments = auditingData.attachments || [];
-    if (attachments.length > 0) {
-      vals.attachment_ids = attachments.map((imgUri, idx) => {
-        const b64Match = imgUri.match(/^data:image\/[^;]+;base64,(.+)$/);
-        if (b64Match) {
-          return [0, 0, { attachment: b64Match[1], filename: `audit_image_${idx + 1}.jpg` }];
-        }
-        return [0, 0, { image_url: imgUri }];
-      });
-    }
-
-    // Step 3: Create record
-    const response = await axios.post(
-      `${baseUrl}/web/dataset/call_kw`,
-      {
-        jsonrpc: '2.0',
-        method: 'call',
-        params: {
-          model: 'transaction.auditing',
-          method: 'create',
-          args: [vals],
-          kwargs: {},
+    // Step 2: If session expired or invalid, re-authenticate and retry
+    if (!response.data?.jsonrpc || response.data?.error?.data?.name === 'odoo.http.SessionExpiredException') {
+      console.log('[createAuditingOdoo] Session expired, re-authenticating...');
+      const authResp = await axios.post(
+        `${ODOO_BASE_URL}/web/session/authenticate`,
+        {
+          jsonrpc: '2.0', method: 'call',
+          params: { db: DEFAULT_ODOO_DB, login: DEFAULT_USERNAME, password: DEFAULT_PASSWORD },
         },
-      },
-      { headers, withCredentials: true, timeout: 15000 }
-    );
+        { headers: { 'Content-Type': 'application/json' } }
+      );
+      const setCookie = authResp.headers['set-cookie'] || authResp.headers['Set-Cookie'];
+      let cookieStr = '';
+      if (setCookie) {
+        cookieStr = Array.isArray(setCookie) ? setCookie.join('; ') : String(setCookie);
+      }
+      const sid = authResp.data?.result?.session_id;
+      if (!cookieStr && sid) cookieStr = `session_id=${sid}`;
+      if (cookieStr) await AsyncStorage.setItem('odoo_cookie', cookieStr);
+      if (!cookieStr) throw new Error('Failed to authenticate with Odoo. Please log out and log back in.');
 
-    if (response.data.error) {
-      console.error('Odoo JSON-RPC error (create auditing):', response.data.error);
-      throw new Error(response.data.error.data?.message || 'Odoo JSON-RPC error');
+      headers = { 'Content-Type': 'application/json', Cookie: cookieStr };
+      response = await doCreate(headers);
     }
 
-    console.log('[createAuditingOdoo] Created record ID:', response.data.result);
-    return response.data.result;
+    if (response.data?.error) {
+      const errMsg = response.data.error.data?.message || response.data.error.message || 'Odoo create failed';
+      console.error('[createAuditingOdoo] Odoo error:', errMsg);
+      throw new Error(errMsg);
+    }
+
+    const recordId = response.data?.result;
+    console.log('[createAuditingOdoo] Created record ID:', recordId);
+    if (!recordId && recordId !== 0) {
+      throw new Error('No record ID returned from Odoo.');
+    }
+    return recordId;
   } catch (error) {
-    console.error('createAuditingOdoo error:', error?.message || error);
+    console.error('[createAuditingOdoo] error:', error?.message || error);
     throw error;
   }
 };
@@ -4426,6 +4372,873 @@ export const createSparePartReturnOdoo = async ({ jobCardId, productId, quantity
     return newId;
   } catch (error) {
     console.error('createSparePartReturnOdoo error:', error?.message || error);
+    throw error;
+  }
+};
+
+// ===================== AUDIT DETAIL FUNCTIONS =====================
+
+// Fetch full audit record details with transaction lines
+export const fetchAuditingDetailsOdoo = async (recordId) => {
+  try {
+    const headers = await getOdooAuthHeaders();
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          model: 'audit.transaction',
+          method: 'search_read',
+          args: [[['id', '=', Number(recordId)]]],
+          kwargs: {
+            fields: [
+              'id', 'transaction_ref', 'transaction_date', 'audit_account_type',
+              'partner_id', 'amount_untaxed', 'amount_tax', 'has_tax', 'amount_total',
+              'salesperson_id', 'created_by', 'journal_id', 'company_id', 'currency_id',
+              'customer_signature', 'customer_signed_by', 'customer_signed_date',
+              'cashier_signature', 'cashier_signed_by', 'cashier_signed_date',
+              'state', 'audit_line_ids', 'payment_method',
+              'is_courier', 'courier_proof', 'courier_proof_filename',
+            ],
+            limit: 1,
+          },
+        },
+      },
+      { headers, timeout: 15000 }
+    );
+
+    if (response.data.error) {
+      throw new Error(response.data.error.data?.message || 'Odoo JSON-RPC error');
+    }
+
+    const rec = (response.data.result || [])[0];
+    if (!rec) return null;
+
+    // Fetch audit line details if any
+    let lines = [];
+    if (rec.audit_line_ids && rec.audit_line_ids.length > 0) {
+      const linesResp = await axios.post(
+        `${ODOO_BASE_URL}/web/dataset/call_kw`,
+        {
+          jsonrpc: '2.0',
+          method: 'call',
+          params: {
+            model: 'audit.transaction.line',
+            method: 'search_read',
+            args: [[['id', 'in', rec.audit_line_ids]]],
+            kwargs: {
+              fields: ['id', 'product_id', 'name', 'quantity', 'price_unit', 'tax_amount', 'subtotal', 'account_id'],
+            },
+          },
+        },
+        { headers, timeout: 15000 }
+      );
+      if (!linesResp.data.error && linesResp.data.result) {
+        lines = linesResp.data.result.map(l => ({
+          id: l.id,
+          product_name: Array.isArray(l.product_id) ? l.product_id[1] : '',
+          description: l.name || '',
+          quantity: l.quantity || 0,
+          price_unit: l.price_unit || 0,
+          tax_amount: l.tax_amount || 0,
+          subtotal: l.subtotal || 0,
+          account_name: Array.isArray(l.account_id) ? l.account_id[1] : '',
+        }));
+      }
+    }
+
+    return {
+      id: rec.id,
+      transaction_ref: rec.transaction_ref || '',
+      transaction_date: rec.transaction_date || '',
+      audit_account_type: rec.audit_account_type || '',
+      partner_name: Array.isArray(rec.partner_id) ? rec.partner_id[1] : '',
+      amount_untaxed: rec.amount_untaxed || 0,
+      amount_tax: rec.amount_tax || 0,
+      has_tax: rec.has_tax || false,
+      amount_total: rec.amount_total || 0,
+      salesperson_name: Array.isArray(rec.salesperson_id) ? rec.salesperson_id[1] : '',
+      created_by_name: Array.isArray(rec.created_by) ? rec.created_by[1] : '',
+      journal_name: Array.isArray(rec.journal_id) ? rec.journal_id[1] : '',
+      company_name: Array.isArray(rec.company_id) ? rec.company_id[1] : '',
+      currency_name: Array.isArray(rec.currency_id) ? rec.currency_id[1] : '',
+      customer_signature: rec.customer_signature ? `data:image/png;base64,${rec.customer_signature}` : null,
+      customer_signed_by: rec.customer_signed_by || '',
+      customer_signed_date: rec.customer_signed_date || '',
+      cashier_signature: rec.cashier_signature ? `data:image/png;base64,${rec.cashier_signature}` : null,
+      cashier_signed_by: rec.cashier_signed_by || '',
+      cashier_signed_date: rec.cashier_signed_date || '',
+      state: rec.state || 'draft',
+      payment_method: rec.payment_method || '',
+      is_courier: rec.is_courier || false,
+      courier_proof: rec.courier_proof || null,
+      courier_proof_filename: rec.courier_proof_filename || '',
+      lines,
+    };
+  } catch (error) {
+    console.error('fetchAuditingDetailsOdoo error:', error?.message || error);
+    throw error;
+  }
+};
+
+// Update audit transaction state (audited/rejected)
+export const updateAuditStateOdoo = async (recordId, newState) => {
+  try {
+    const headers = await getOdooAuthHeaders();
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          model: 'audit.transaction',
+          method: 'write',
+          args: [[Number(recordId)], { state: newState }],
+          kwargs: {},
+        },
+      },
+      { headers, timeout: 15000 }
+    );
+    if (response.data.error) {
+      throw new Error(response.data.error.data?.message || 'Odoo JSON-RPC error');
+    }
+    return response.data.result;
+  } catch (error) {
+    console.error('updateAuditStateOdoo error:', error?.message || error);
+    throw error;
+  }
+};
+
+// Upload audit attachments as ir.attachment records
+export const uploadAuditAttachmentsOdoo = async (auditRecordId, imageDataUris) => {
+  console.log(`[uploadAuditAttachments] START - auditId=${auditRecordId}, count=${imageDataUris?.length}`);
+  if (!imageDataUris || imageDataUris.length === 0) return [];
+
+  let headers = await getOdooAuthHeaders();
+
+  const doCreate = async (hdrs, vals) => {
+    return axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          model: 'ir.attachment',
+          method: 'create',
+          args: [vals],
+          kwargs: {},
+        },
+      },
+      { headers: hdrs, timeout: 120000 }
+    );
+  };
+
+  const results = [];
+  const errors = [];
+
+  for (let i = 0; i < imageDataUris.length; i++) {
+    try {
+      const uri = imageDataUris[i];
+      console.log(`[uploadAuditAttachments] Processing item ${i + 1}, uri=${typeof uri === 'string' ? uri.substring(0, 80) : 'N/A'}`);
+
+      let base64Data = '';
+      let mimeType = 'image/jpeg';
+      let ext = 'jpg';
+
+      if (typeof uri === 'string' && uri.startsWith('data:')) {
+        const commaIdx = uri.indexOf(',');
+        if (commaIdx < 0) {
+          errors.push(`Item ${i + 1}: Invalid data URI format`);
+          continue;
+        }
+        base64Data = uri.substring(commaIdx + 1);
+        const headerPart = uri.substring(0, commaIdx);
+        const mimeMatch = headerPart.match(/data:([^;]+)/);
+        if (mimeMatch) {
+          mimeType = mimeMatch[1];
+          if (mimeType.includes('png')) ext = 'png';
+          else if (mimeType.includes('pdf')) ext = 'pdf';
+          else if (mimeType.includes('jpeg') || mimeType.includes('jpg')) ext = 'jpg';
+        }
+      } else if (typeof uri === 'string' && uri.length > 0) {
+        console.log(`[uploadAuditAttachments] Item ${i + 1}: Reading file URI...`);
+
+        let readUri = uri;
+        if (uri.startsWith('content://')) {
+          try {
+            const fileName = uri.split('/').pop() || `attachment_${i}`;
+            const cacheUri = `${FileSystem.cacheDirectory}audit_upload_${Date.now()}_${fileName}`;
+            await FileSystem.copyAsync({ from: uri, to: cacheUri });
+            readUri = cacheUri;
+            console.log(`[uploadAuditAttachments] Item ${i + 1}: Copied to cache: ${cacheUri}`);
+          } catch (copyErr) {
+            console.warn(`[uploadAuditAttachments] Item ${i + 1}: Copy failed, trying direct read:`, copyErr?.message);
+          }
+        }
+
+        try {
+          base64Data = await FileSystem.readAsStringAsync(readUri, { encoding: FileSystem.EncodingType.Base64 });
+          console.log(`[uploadAuditAttachments] Item ${i + 1}: Read ${base64Data.length} base64 chars`);
+        } catch (readErr) {
+          errors.push(`Item ${i + 1}: Cannot read file - ${readErr?.message}`);
+          continue;
+        }
+
+        const lower = uri.toLowerCase();
+        if (lower.endsWith('.png')) { mimeType = 'image/png'; ext = 'png'; }
+        else if (lower.endsWith('.pdf')) { mimeType = 'application/pdf'; ext = 'pdf'; }
+        else if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) { mimeType = 'image/jpeg'; ext = 'jpg'; }
+        else { mimeType = 'application/octet-stream'; ext = 'bin'; }
+      } else {
+        errors.push(`Item ${i + 1}: Empty or invalid URI`);
+        continue;
+      }
+
+      if (!base64Data || base64Data.length < 50) {
+        errors.push(`Item ${i + 1}: File too small or empty`);
+        continue;
+      }
+
+      const fileName = `audit_voucher_${auditRecordId}_${i + 1}.${ext}`;
+      const vals = {
+        name: fileName,
+        type: 'binary',
+        datas: base64Data,
+        res_model: 'audit.transaction',
+        res_id: Number(auditRecordId),
+        mimetype: mimeType,
+      };
+
+      console.log(`[uploadAuditAttachments] Item ${i + 1}: Uploading ${fileName} (${(base64Data.length / 1024).toFixed(0)}KB base64, mime=${mimeType})...`);
+
+      let response = await doCreate(headers, vals);
+
+      if (!response.data?.jsonrpc || response.data?.error?.data?.name === 'odoo.http.SessionExpiredException') {
+        console.log(`[uploadAuditAttachments] Session expired, re-authenticating...`);
+        const authResp = await axios.post(
+          `${ODOO_BASE_URL}/web/session/authenticate`,
+          {
+            jsonrpc: '2.0', method: 'call',
+            params: { db: DEFAULT_ODOO_DB, login: DEFAULT_USERNAME, password: DEFAULT_PASSWORD },
+          },
+          { headers: { 'Content-Type': 'application/json' } }
+        );
+        const setCookie = authResp.headers['set-cookie'] || authResp.headers['Set-Cookie'];
+        let cookieStr = '';
+        if (setCookie) {
+          cookieStr = Array.isArray(setCookie) ? setCookie.join('; ') : String(setCookie);
+        }
+        const sid = authResp.data?.result?.session_id;
+        if (!cookieStr && sid) cookieStr = `session_id=${sid}`;
+        if (cookieStr) await AsyncStorage.setItem('odoo_cookie', cookieStr);
+        headers = { 'Content-Type': 'application/json', Cookie: cookieStr };
+        response = await doCreate(headers, vals);
+      }
+
+      if (response.data?.error) {
+        const errMsg = response.data.error.data?.message || response.data.error.message || 'Odoo error';
+        errors.push(`Item ${i + 1}: ${errMsg}`);
+        console.error(`[uploadAuditAttachments] Item ${i + 1}: Odoo error: ${errMsg}`);
+        continue;
+      }
+
+      const attId = response.data?.result;
+      console.log(`[uploadAuditAttachments] Item ${i + 1}: SUCCESS - attachment ID=${attId}`);
+      results.push(attId);
+    } catch (imgErr) {
+      const errMsg = imgErr?.message || String(imgErr);
+      errors.push(`Item ${i + 1}: ${errMsg}`);
+      console.error(`[uploadAuditAttachments] Item ${i + 1} EXCEPTION:`, errMsg);
+    }
+  }
+
+  console.log(`[uploadAuditAttachments] DONE - ${results.length}/${imageDataUris.length} uploaded, ${errors.length} errors`);
+
+  if (results.length === 0 && errors.length > 0) {
+    throw new Error(`All attachments failed: ${errors[0]}`);
+  }
+
+  return results;
+};
+
+// Fetch audit attachments with base64 data (includes session retry)
+export const fetchAuditAttachmentsOdoo = async (auditRecordId) => {
+  try {
+    let headers = await getOdooAuthHeaders();
+
+    const doSearch = async (hdrs) => {
+      return axios.post(
+        `${ODOO_BASE_URL}/web/dataset/call_kw`,
+        {
+          jsonrpc: '2.0',
+          method: 'call',
+          params: {
+            model: 'ir.attachment',
+            method: 'search_read',
+            args: [[['res_model', '=', 'audit.transaction'], ['res_id', '=', Number(auditRecordId)]]],
+            kwargs: {
+              fields: ['id', 'name', 'mimetype', 'file_size', 'create_date'],
+            },
+          },
+        },
+        { headers: hdrs, timeout: 15000 }
+      );
+    };
+
+    let response = await doSearch(headers);
+
+    // Session retry
+    if (!response.data?.jsonrpc || response.data?.error?.data?.name === 'odoo.http.SessionExpiredException') {
+      console.log('[fetchAuditAttachments] Session expired, re-authenticating...');
+      const authResp = await axios.post(
+        `${ODOO_BASE_URL}/web/session/authenticate`,
+        {
+          jsonrpc: '2.0', method: 'call',
+          params: { db: DEFAULT_ODOO_DB, login: DEFAULT_USERNAME, password: DEFAULT_PASSWORD },
+        },
+        { headers: { 'Content-Type': 'application/json' } }
+      );
+      const setCookie = authResp.headers['set-cookie'] || authResp.headers['Set-Cookie'];
+      let cookieStr = '';
+      if (setCookie) {
+        cookieStr = Array.isArray(setCookie) ? setCookie.join('; ') : String(setCookie);
+      }
+      const sid = authResp.data?.result?.session_id;
+      if (!cookieStr && sid) cookieStr = `session_id=${sid}`;
+      if (cookieStr) await AsyncStorage.setItem('odoo_cookie', cookieStr);
+      headers = { 'Content-Type': 'application/json', Cookie: cookieStr };
+      response = await doSearch(headers);
+    }
+
+    if (response.data.error) {
+      throw new Error(response.data.error.data?.message || 'Odoo JSON-RPC error');
+    }
+
+    const attachments = response.data.result || [];
+    console.log(`[fetchAuditAttachments] Found ${attachments.length} attachments for audit ${auditRecordId}`);
+
+    const results = [];
+    for (const att of attachments) {
+      let uri = null;
+      try {
+        const readResp = await axios.post(
+          `${ODOO_BASE_URL}/web/dataset/call_kw`,
+          {
+            jsonrpc: '2.0',
+            method: 'call',
+            params: {
+              model: 'ir.attachment',
+              method: 'read',
+              args: [[att.id], ['datas']],
+              kwargs: {},
+            },
+          },
+          { headers, timeout: 30000 }
+        );
+        if (!readResp.data.error && readResp.data.result?.[0]?.datas) {
+          const mime = att.mimetype || 'image/png';
+          uri = `data:${mime};base64,${readResp.data.result[0].datas}`;
+        }
+      } catch (readErr) {
+        console.error(`[fetchAuditAttachments] Failed to read datas for attachment ${att.id}:`, readErr?.message);
+      }
+      results.push({
+        id: att.id,
+        name: att.name,
+        mimetype: att.mimetype || 'image/png',
+        uri,
+        file_size: att.file_size,
+        create_date: att.create_date,
+      });
+    }
+    return results;
+  } catch (error) {
+    console.error('fetchAuditAttachmentsOdoo error:', error?.message || error);
+    throw error;
+  }
+};
+
+// Fetch posted account.move records for transaction reference dropdown
+export const fetchPostedMovesOdoo = async () => {
+  try {
+    const headers = await getOdooAuthHeaders();
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          model: 'account.move',
+          method: 'search_read',
+          args: [[['state', '=', 'posted']]],
+          kwargs: {
+            fields: ['id', 'name', 'partner_id', 'move_type', 'amount_total', 'invoice_date'],
+            order: 'create_date desc',
+            limit: 200,
+          },
+        },
+      },
+      { headers }
+    );
+
+    if (response.data.error) {
+      console.log('Odoo JSON-RPC error (posted moves):', response.data.error);
+      throw new Error('Odoo JSON-RPC error');
+    }
+
+    const results = response.data.result || [];
+    return results.map((rec) => ({
+      id: rec.id,
+      name: rec.name || '',
+      partner_name: rec.partner_id ? rec.partner_id[1] : '',
+      move_type: rec.move_type || '',
+      amount_total: rec.amount_total || 0,
+      invoice_date: rec.invoice_date || '',
+    }));
+  } catch (error) {
+    console.error('fetchPostedMovesOdoo error:', error);
+    throw error;
+  }
+};
+
+// ===================== STOCK TRANSFER FUNCTIONS =====================
+
+// Fetch intercompany stock transfer requests
+export const fetchStockTransfersOdoo = async ({ offset = 0, limit = 50, companyId = null } = {}) => {
+  try {
+    const headers = await getOdooAuthHeaders();
+    const domain = [];
+    if (companyId) {
+      domain.push('|');
+      domain.push(['requesting_company_id', '=', Number(companyId)]);
+      domain.push(['source_company_id', '=', Number(companyId)]);
+    }
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          model: 'intercompany.stock.request',
+          method: 'search_read',
+          args: [domain],
+          kwargs: {
+            fields: [
+              'id', 'name', 'date', 'state', 'total_value', 'note', 'urgency',
+              'requesting_company_id', 'requesting_location_id',
+              'source_company_id', 'source_location_id',
+              'currency_id', 'transfer_id', 'transfer_state',
+            ],
+            offset,
+            limit,
+            order: 'date desc, id desc',
+          },
+        },
+      },
+      { headers, withCredentials: true, timeout: 15000 }
+    );
+
+    if (response.data.error) {
+      console.error('Odoo JSON-RPC error (fetchStockRequests):', response.data.error);
+      throw new Error(response.data.error.data?.message || 'Odoo JSON-RPC error');
+    }
+
+    const records = response.data.result || [];
+    return records.map(r => ({
+      _id: r.id,
+      id: r.id,
+      name: r.name || '',
+      date: r.date || '',
+      state: r.state || 'draft',
+      total_value: r.total_value || 0,
+      note: r.note || '',
+      urgency: r.urgency || 'normal',
+      requesting_company_id: Array.isArray(r.requesting_company_id) ? r.requesting_company_id[0] : r.requesting_company_id,
+      requesting_company_name: Array.isArray(r.requesting_company_id) ? r.requesting_company_id[1] : '',
+      requesting_location_name: Array.isArray(r.requesting_location_id) ? r.requesting_location_id[1] : '',
+      source_company_id: Array.isArray(r.source_company_id) ? r.source_company_id[0] : r.source_company_id,
+      source_company_name: Array.isArray(r.source_company_id) ? r.source_company_id[1] : '',
+      source_location_name: Array.isArray(r.source_location_id) ? r.source_location_id[1] : '',
+      currency_name: Array.isArray(r.currency_id) ? r.currency_id[1] : '',
+      transfer_id: Array.isArray(r.transfer_id) ? r.transfer_id[0] : r.transfer_id,
+      transfer_state: r.transfer_state || '',
+    }));
+  } catch (error) {
+    console.error('fetchStockTransfersOdoo error:', error?.message || error);
+    throw error;
+  }
+};
+
+// Fetch full stock transfer request details with lines
+export const fetchStockTransferDetailsOdoo = async (requestId) => {
+  try {
+    const headers = await getOdooAuthHeaders();
+
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          model: 'intercompany.stock.request',
+          method: 'read',
+          args: [[requestId]],
+          kwargs: {
+            fields: [
+              'id', 'name', 'date', 'state', 'total_value', 'note', 'urgency',
+              'requesting_company_id', 'requesting_location_id',
+              'source_company_id', 'source_location_id',
+              'currency_id', 'line_ids',
+              'sent_by_id', 'sent_date',
+              'approved_by_id', 'approval_date', 'approval_note',
+              'requester_signature', 'source_signature',
+              'rejection_reason',
+              'transfer_id', 'transfer_state',
+            ],
+          },
+        },
+      },
+      { headers, withCredentials: true, timeout: 15000 }
+    );
+
+    if (response.data.error) {
+      throw new Error(response.data.error.data?.message || 'Odoo JSON-RPC error');
+    }
+
+    const records = response.data.result || [];
+    if (records.length === 0) return null;
+    const r = records[0];
+
+    // Fetch request lines
+    let lines = [];
+    if (r.line_ids && r.line_ids.length > 0) {
+      const linesResponse = await axios.post(
+        `${ODOO_BASE_URL}/web/dataset/call_kw`,
+        {
+          jsonrpc: '2.0',
+          method: 'call',
+          params: {
+            model: 'intercompany.stock.request.line',
+            method: 'read',
+            args: [r.line_ids],
+            kwargs: {
+              fields: ['id', 'product_id', 'quantity', 'uom_id', 'unit_price', 'subtotal',
+                'available_qty', 'stock_status'],
+            },
+          },
+        },
+        { headers, withCredentials: true, timeout: 15000 }
+      );
+
+      if (!linesResponse.data.error) {
+        lines = (linesResponse.data.result || []).map(l => ({
+          id: l.id,
+          product_id: Array.isArray(l.product_id) ? l.product_id[0] : l.product_id,
+          product_name: Array.isArray(l.product_id) ? l.product_id[1] : '',
+          quantity: l.quantity || 0,
+          uom_id: Array.isArray(l.uom_id) ? l.uom_id[0] : l.uom_id,
+          uom_name: Array.isArray(l.uom_id) ? l.uom_id[1] : '',
+          unit_price: l.unit_price || 0,
+          subtotal: l.subtotal || 0,
+          available_qty: l.available_qty || 0,
+          stock_status: l.stock_status || 'unavailable',
+        }));
+      }
+    }
+
+    return {
+      id: r.id,
+      name: r.name || '',
+      date: r.date || '',
+      state: r.state || 'draft',
+      total_value: r.total_value || 0,
+      note: r.note || '',
+      urgency: r.urgency || 'normal',
+      requesting_company_id: Array.isArray(r.requesting_company_id) ? r.requesting_company_id[0] : r.requesting_company_id,
+      requesting_company_name: Array.isArray(r.requesting_company_id) ? r.requesting_company_id[1] : '',
+      requesting_location_id: Array.isArray(r.requesting_location_id) ? r.requesting_location_id[0] : r.requesting_location_id,
+      requesting_location_name: Array.isArray(r.requesting_location_id) ? r.requesting_location_id[1] : '',
+      source_company_id: Array.isArray(r.source_company_id) ? r.source_company_id[0] : r.source_company_id,
+      source_company_name: Array.isArray(r.source_company_id) ? r.source_company_id[1] : '',
+      source_location_id: Array.isArray(r.source_location_id) ? r.source_location_id[0] : r.source_location_id,
+      source_location_name: Array.isArray(r.source_location_id) ? r.source_location_id[1] : '',
+      currency_name: Array.isArray(r.currency_id) ? r.currency_id[1] : '',
+      lines,
+      sent_by_name: Array.isArray(r.sent_by_id) ? r.sent_by_id[1] : '',
+      sent_date: r.sent_date || '',
+      approved_by_name: Array.isArray(r.approved_by_id) ? r.approved_by_id[1] : '',
+      approval_date: r.approval_date || '',
+      approval_note: r.approval_note || '',
+      requester_signature: r.requester_signature ? `data:image/png;base64,${r.requester_signature}` : null,
+      source_signature: r.source_signature ? `data:image/png;base64,${r.source_signature}` : null,
+      rejection_reason: r.rejection_reason || '',
+      transfer_id: Array.isArray(r.transfer_id) ? r.transfer_id[0] : r.transfer_id,
+      transfer_name: Array.isArray(r.transfer_id) ? r.transfer_id[1] : '',
+      transfer_state: r.transfer_state || '',
+    };
+  } catch (error) {
+    console.error('fetchStockTransferDetailsOdoo error:', error?.message || error);
+    throw error;
+  }
+};
+
+// Create intercompany stock transfer request with lines
+export const createStockTransferOdoo = async (data) => {
+  try {
+    const headers = await getOdooAuthHeaders();
+
+    // For lines missing uom_id, fetch product's default UoM from Odoo
+    const linesToCreate = data.lines || [];
+    const missingUomProductIds = linesToCreate
+      .filter(l => !l.uom_id || Number(l.uom_id) <= 0)
+      .map(l => Number(l.product_id));
+
+    let productUomMap = {};
+    if (missingUomProductIds.length > 0) {
+      const prodResponse = await axios.post(
+        `${ODOO_BASE_URL}/web/dataset/call_kw`,
+        {
+          jsonrpc: '2.0',
+          method: 'call',
+          params: {
+            model: 'product.product',
+            method: 'read',
+            args: [missingUomProductIds],
+            kwargs: { fields: ['id', 'uom_id'] },
+          },
+        },
+        { headers, withCredentials: true, timeout: 15000 }
+      );
+      const prods = prodResponse.data?.result || [];
+      prods.forEach(p => {
+        if (p.uom_id) {
+          productUomMap[p.id] = Array.isArray(p.uom_id) ? p.uom_id[0] : p.uom_id;
+        }
+      });
+    }
+
+    // Build create vals — set state='sent' directly
+    const now = new Date().toISOString().replace('T', ' ').slice(0, 19);
+    const vals = {
+      requesting_company_id: Number(data.requesting_company_id),
+      source_company_id: Number(data.source_company_id),
+      state: 'sent',
+      sent_date: now,
+    };
+    if (data.note) vals.note = data.note;
+    if (data.urgency) vals.urgency = data.urgency;
+    if (data.requester_signature) {
+      vals.requester_signature = data.requester_signature.replace(/^data:image\/[^;]+;base64,/, '');
+    }
+
+    if (linesToCreate.length > 0) {
+      vals.line_ids = linesToCreate.map(line => {
+        const pid = Number(line.product_id);
+        const uomId = (line.uom_id && Number(line.uom_id) > 0)
+          ? Number(line.uom_id)
+          : (productUomMap[pid] || false);
+
+        if (!uomId) {
+          console.warn(`[createStockRequest] No UoM found for product ${pid}`);
+        }
+
+        return [0, 0, {
+          product_id: pid,
+          quantity: Number(line.quantity),
+          uom_id: uomId,
+          unit_price: Number(line.unit_price || 0),
+        }];
+      });
+    }
+
+    console.log('[createStockTransferOdoo] Sending vals:', JSON.stringify(vals, null, 2));
+
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          model: 'intercompany.stock.request',
+          method: 'create',
+          args: [vals],
+          kwargs: {},
+        },
+      },
+      { headers, withCredentials: true, timeout: 30000 }
+    );
+
+    if (response.data.error) {
+      const errData = response.data.error.data;
+      const errMsg = errData?.message || errData?.name || 'Odoo JSON-RPC error';
+      console.error('[createStockTransferOdoo] Odoo error:', JSON.stringify(response.data.error));
+      throw new Error(errMsg);
+    }
+
+    const rawId = response.data.result;
+    const recordId = Number(Array.isArray(rawId) ? rawId[0] : rawId);
+    console.log('[createStockTransferOdoo] Created record ID:', recordId, 'state: sent');
+
+    return { id: recordId };
+  } catch (error) {
+    console.error('createStockTransferOdoo error:', error?.message || error);
+    throw error;
+  }
+};
+
+// Update stock transfer request fields
+export const updateStockTransferOdoo = async (requestId, data) => {
+  try {
+    const vals = {};
+    if (data.note !== undefined) vals.note = data.note;
+    if (data.urgency !== undefined) vals.urgency = data.urgency;
+    if (data.rejection_reason !== undefined) vals.rejection_reason = data.rejection_reason;
+    if (data.approval_note !== undefined) vals.approval_note = data.approval_note;
+    if (data.requester_signature !== undefined) {
+      vals.requester_signature = data.requester_signature
+        ? data.requester_signature.replace(/^data:image\/[^;]+;base64,/, '')
+        : false;
+    }
+    if (data.source_signature !== undefined) {
+      vals.source_signature = data.source_signature
+        ? data.source_signature.replace(/^data:image\/[^;]+;base64,/, '')
+        : false;
+    }
+
+    const headers = await getOdooAuthHeaders();
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          model: 'intercompany.stock.request',
+          method: 'write',
+          args: [[requestId], vals],
+          kwargs: {},
+        },
+      },
+      { headers, withCredentials: true, timeout: 15000 }
+    );
+
+    if (response.data.error) {
+      throw new Error(response.data.error.data?.message || 'Odoo JSON-RPC error');
+    }
+
+    return response.data.result;
+  } catch (error) {
+    console.error('updateStockTransferOdoo error:', error?.message || error);
+    throw error;
+  }
+};
+
+// Fetch all companies from Odoo
+export const fetchCompaniesOdoo = async () => {
+  try {
+    const headers = await getOdooAuthHeaders();
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          model: 'res.company',
+          method: 'search_read',
+          args: [[]],
+          kwargs: {
+            fields: ['id', 'name'],
+            order: 'name asc',
+          },
+        },
+      },
+      { headers, withCredentials: true, timeout: 15000 }
+    );
+
+    if (response.data.error) {
+      throw new Error(response.data.error.data?.message || 'Odoo JSON-RPC error');
+    }
+
+    return (response.data.result || []).map(c => ({
+      id: c.id,
+      name: c.name,
+      label: c.name,
+    }));
+  } catch (error) {
+    console.error('fetchCompaniesOdoo error:', error?.message || error);
+    throw error;
+  }
+};
+
+// Fetch product stock availability by company
+export const fetchProductStockOdoo = async (productIds, companyId) => {
+  if (!productIds || !productIds.length || !companyId) return {};
+  try {
+    const headers = await getOdooAuthHeaders();
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          model: 'stock.quant',
+          method: 'search_read',
+          args: [[
+            ['product_id', 'in', productIds.map(Number)],
+            ['company_id', '=', Number(companyId)],
+            ['location_id.usage', '=', 'internal'],
+          ]],
+          kwargs: { fields: ['product_id', 'quantity'] },
+        },
+      },
+      { headers, withCredentials: true, timeout: 15000 }
+    );
+    if (response.data.error) return {};
+    const quants = response.data.result || [];
+    const stockMap = {};
+    quants.forEach(q => {
+      const pid = Array.isArray(q.product_id) ? q.product_id[0] : q.product_id;
+      stockMap[pid] = (stockMap[pid] || 0) + (q.quantity || 0);
+    });
+    return stockMap;
+  } catch (error) {
+    console.error('fetchProductStockOdoo error:', error?.message || error);
+    return {};
+  }
+};
+
+// Execute action on stock transfer request (approve, reject, draft, etc.)
+export const stockTransferActionOdoo = async (requestId, action, companyId = null) => {
+  try {
+    const headers = await getOdooAuthHeaders();
+    const kwargs = {};
+    // Pass allowed_company_ids so Odoo sets self.env.company correctly
+    // Required for approve/reject which check self.source_company_id == self.env.company
+    if (companyId) {
+      kwargs.context = { allowed_company_ids: [Number(companyId)] };
+    }
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          model: 'intercompany.stock.request',
+          method: action,
+          args: [[requestId]],
+          kwargs,
+        },
+      },
+      { headers, withCredentials: true, timeout: 30000 }
+    );
+
+    if (response.data.error) {
+      throw new Error(response.data.error.data?.message || 'Odoo JSON-RPC error');
+    }
+
+    return response.data.result;
+  } catch (error) {
+    console.error(`stockTransferActionOdoo (${action}) error:`, error?.message || error);
     throw error;
   }
 };

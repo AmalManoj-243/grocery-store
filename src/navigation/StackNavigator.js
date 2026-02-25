@@ -64,6 +64,7 @@ import DirectInvoiceScreen from '@screens/Home/Sections/Customer/DirectInvoiceSc
 import { PaymentForm, RegisterPaymentScreen } from '@screens/Home/Options/Payment';
 import { SpareManagementScreen, SpareRequestListScreen, SpareRequestForm, SpareRequestDetails, SpareIssueListScreen, SpareIssueForm, SpareReturnListScreen, SpareReturnForm } from '@screens/Home/Options/SpareManagement';
 import { EasySalesForm, EasySalesListScreen, EasySalesDetailScreen } from '@screens/Home/Options/EasySales';
+import { StockTransferScreen, StockTransferForm, StockTransferDetails } from '@screens/Home/Options/StockTransfer';
 
 
 
@@ -286,6 +287,23 @@ const StackNavigator = () => {
       <Stack.Screen
         name="AuditDetails"
         component={AuditDetails}
+        options={{ headerShown: false }}
+      />
+
+      {/* Stock Transfer */}
+      <Stack.Screen
+        name="StockTransferScreen"
+        component={StockTransferScreen}
+        options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="StockTransferForm"
+        component={StockTransferForm}
+        options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="StockTransferDetails"
+        component={StockTransferDetails}
         options={{ headerShown: false }}
       />
 
