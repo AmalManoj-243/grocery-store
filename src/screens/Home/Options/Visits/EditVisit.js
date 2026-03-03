@@ -9,39 +9,25 @@ import { DropdownSheet } from '@components/common/BottomSheets';
 import { showToastMessage } from '@components/Toast';
 import { formatDate } from '@utils/common/date';
 import { showToast } from '@utils/common';
-import { useAuthStore } from '@stores/auth';
-import { fetchCustomersDropdown, fetchPurposeofVisitDropdown, fetchSiteLocationDropdown } from '@api/dropdowns/dropdownApi';
-import { fetchCustomerDetails } from '@api/details/detailApi';
-import { put } from '@api/services/utils';
+import { fetchCustomersOdoo, fetchVisitPurposesOdoo, updateCustomerVisitOdoo } from '@api/services/generalApi';
 
 const EditVisit = ({ navigation, route }) => {
   const { details } = route?.params || {};
-  const currentUser = useAuthStore(state => state.user);
 
   const [formData, setFormData] = useState({
-    customer: { label: details?.customer?.name, id: details?.customer?._id },
-    siteLocation: { label: details?.site_location?.site_location_name, id: details?.site_location?._id },
+    customer: details?.customer ? { label: details.customer.name, id: details.customer.id } : null,
     dateAndTime: details?.date_time,
-    contactPerson: {
-      label: details?.customer_contact?.map(contact => contact.contact_name).join(', '),
-      contactNo: details?.customer_contact?.map(contact => contact.contact_number).join(', '),
-      id: details?.customer_contact?.map(contact => contact._id).join()
-    },
-    visitPurpose: {
-      label: details?.purpose_of_visit?.map(visit => visit.name).join(', '),
-      id: details?.purpose_of_visit?.map(visit => visit._id).join()
-    },
+    contactPerson: details?.contact_person || '',
+    contactNumber: details?.contact_number || '',
+    visitPurpose: details?.purpose ? { label: details.purpose.name, id: details.purpose.id } : null,
     remarks: details?.remarks,
     longitude: details?.longitude || null,
     latitude: details?.latitude || null
   });
 
-  console.log("🚀 ~ EditVisit ~ formData:", formData.visitPurpose)
   const [dropdowns, setDropdowns] = useState({
     customers: [],
-    siteLocation: [],
     visitPurpose: [],
-    contactPerson: []
   });
 
   const [errors, setErrors] = useState({});
@@ -52,19 +38,14 @@ const EditVisit = ({ navigation, route }) => {
   useEffect(() => {
     const fetchData = async () => {
       try {
-        const customersDropdown = await fetchCustomersDropdown();
-        const visitPurposeDropdown = await fetchPurposeofVisitDropdown();
-        setDropdowns(prevDropdown => ({
-          ...prevDropdown,
-          customers: customersDropdown.map((data) => ({
-            id: data._id,
-            label: data.name?.trim(),
-          })),
-          visitPurpose: visitPurposeDropdown.map((data) => ({
-            id: data._id,
-            label: data.name,
-          })),
-        }));
+        const [customers, purposes] = await Promise.all([
+          fetchCustomersOdoo(),
+          fetchVisitPurposesOdoo(),
+        ]);
+        setDropdowns({
+          customers: customers.map(c => ({ id: c.id, label: c.name?.trim() })),
+          visitPurpose: purposes.map(p => ({ id: p.id, label: p.name })),
+        });
       } catch (error) {
         console.error("Error fetching dropdown data:", error);
       }
@@ -72,41 +53,6 @@ const EditVisit = ({ navigation, route }) => {
 
     fetchData();
   }, []);
-
-  useEffect(() => {
-    if (formData.customer) {
-      const fetchSiteLocationData = async () => {
-        try {
-          const siteLocations = await fetchSiteLocationDropdown(formData.customer.id);
-          setDropdowns(prevDropdowns => ({
-            ...prevDropdowns,
-            siteLocation: siteLocations.map(data => ({ id: data._id, label: data.site_location_name }))
-          }));
-        } catch (error) {
-          console.error('Error fetching site location data:', error);
-        }
-      };
-
-      const fetchContactDetails = async () => {
-        try {
-          const contactDetails = await fetchCustomerDetails(formData.customer.id);
-          setDropdowns(prevDropdowns => ({
-            ...prevDropdowns,
-            contactPerson: contactDetails[0]?.customer_contact?.map(data => ({
-              id: data._id,
-              label: data.contact_name,
-              contactNo: data.contact_number.toString()
-            }))
-          }));
-        } catch (error) {
-          console.error('Error fetching contact details:', error);
-        }
-      };
-
-      fetchSiteLocationData();
-      fetchContactDetails();
-    }
-  }, [formData.customer]);
 
   useEffect(() => {
     (async () => {
@@ -157,14 +103,6 @@ const EditVisit = ({ navigation, route }) => {
         items = dropdowns.visitPurpose;
         fieldName = 'visitPurpose';
         break;
-      case 'Site Location':
-        items = dropdowns.siteLocation;
-        fieldName = 'siteLocation';
-        break;
-      case 'Contact Person':
-        items = dropdowns.contactPerson;
-        fieldName = 'contactPerson';
-        break;
       default:
         return null;
     }
@@ -184,54 +122,40 @@ const EditVisit = ({ navigation, route }) => {
     Keyboard.dismiss();
     const requiredFields = {
       customer: 'Please select a customer',
-      siteLocation: 'Please select a site location',
-      dateAndTime: 'Please select a date and time',
-      contactPerson: 'Please select a contact person',
       remarks: 'Please enter remarks',
       visitPurpose: 'Please select a purpose of visit'
     };
 
     let isValid = true;
-    let errors = {};
+    let newErrors = {};
 
     Object.keys(requiredFields).forEach(field => {
       if (!formData[field]) {
-        errors[field] = requiredFields[field];
+        newErrors[field] = requiredFields[field];
         isValid = false;
       }
     });
 
-    setErrors(errors);
+    setErrors(newErrors);
     return isValid;
   };
 
   const submit = async () => {
     if (validate()) {
       setIsSubmitting(true);
-      const visitData = {
-        customer_visit_id: details?._id,
-        employee_id: currentUser?.related_profile?._id,
-        date_time: formData.dateAndTime,
-        customer_id: formData.customer?.id,
-        contact_no: formData.contactPerson?.contactNo,
-        purpose_of_visit_id: formData.visitPurpose?.id,
-        remarks: formData.remarks,
-        site_location_id: formData.siteLocation?.id,
-        contact_person_id: formData.contactPerson?.id,
-        longitude: formData.longitude,
-        latitude: formData.latitude
-      };
-      console.log("🚀 ~ submit ~ visitData:", visitData)
-
       try {
-        const response = await put('/updateCustomerVisitList', visitData);
-        console.log("🚀 ~ submit ~ response:", response)
-        if (response.success) {
-          showToast({ type: 'success', title: 'Success', message: response.message || 'Visits updated successfully' });
-          navigation.goBack();
-        } else {
-          showToast({ type: 'error', title: 'ERROR', message: response.message || 'Customer Visit updation failed' });
-        }
+        await updateCustomerVisitOdoo(details?.id, {
+          customerId: formData.customer?.id,
+          dateTime: formData.dateAndTime,
+          purposeId: formData.visitPurpose?.id,
+          remarks: formData.remarks,
+          contactPerson: formData.contactPerson,
+          contactNumber: formData.contactNumber,
+          longitude: formData.longitude,
+          latitude: formData.latitude,
+        });
+        showToast({ type: 'success', title: 'Success', message: 'Visit updated successfully' });
+        navigation.goBack();
       } catch (error) {
         showToast({ type: 'error', title: 'ERROR', message: 'An unexpected error occurred. Please try again later.' });
       } finally {
@@ -261,30 +185,16 @@ const EditVisit = ({ navigation, route }) => {
           onPress={() => toggleBottomSheet('Customers')}
         />
         <FormInput
-          label="Site/Location"
-          placeholder="Select Site / Location"
-          dropIcon="menu-down"
-          editable={false}
-          value={formData.siteLocation?.label}
-          validate={errors.siteLocation}
-          onPress={() => formData.customer ? toggleBottomSheet('Site Location') : showToastMessage('Select Customer!')}
-        />
-        <FormInput
           label="Contact Person"
           placeholder="Contact person"
-          dropIcon="menu-down"
-          editable={false}
-          value={formData.contactPerson?.label}
-          validate={errors.contactPerson}
-          onPress={() => formData.customer ? toggleBottomSheet('Contact Person') : showToastMessage('Select Customer!')}
+          value={formData.contactPerson}
+          onChangeText={value => handleFieldChange('contactPerson', value)}
         />
         <FormInput
           label="Contact No"
-          placeholder="Contact person"
-          dropIcon="menu-down"
-          editable={false}
-          value={formData.contactPerson?.contactNo}
-          onPress={() => !formData.customer && showToastMessage('Select Customer!')}
+          placeholder="Contact number"
+          value={formData.contactNumber}
+          onChangeText={value => handleFieldChange('contactNumber', value)}
         />
         <FormInput
           label="Visit Purpose"

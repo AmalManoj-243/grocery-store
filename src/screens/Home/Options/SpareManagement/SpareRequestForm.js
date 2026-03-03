@@ -20,7 +20,9 @@ import {
   fetchCustomersOdoo,
 } from '@api/services/generalApi';
 
-const SpareRequestForm = ({ navigation }) => {
+const SpareRequestForm = ({ navigation, route }) => {
+  const prefillJobCard = route?.params?.prefillJobCard || null;
+  const prefillParts = route?.params?.prefillParts || [];
   const currentUser = useAuthStore((state) => state.user);
 
   // --- Header Fields ---
@@ -75,6 +77,24 @@ const SpareRequestForm = ({ navigation }) => {
 
         if (currentUser?.name || currentUser?.login) {
           setRequestedBy({ id: currentUser?.uid || null, label: currentUser?.name || currentUser?.login || '' });
+        }
+
+        // Prefill from job card details (spare parts request from repair screen)
+        if (prefillJobCard) {
+          setJobCard({ id: prefillJobCard.id, label: prefillJobCard.name || `JC-${prefillJobCard.id}` });
+        }
+        if (prefillParts.length > 0) {
+          const prefillLines = prefillParts.map(p => {
+            const matchedProd = p.matchedProductId
+              ? prodResult.find(pr => pr.id === p.matchedProductId)
+              : prodResult.find(pr => pr.name?.toLowerCase().includes((p.partName || '').toLowerCase()));
+            return {
+              product: matchedProd ? { id: matchedProd.id, label: matchedProd.name } : null,
+              description: p.partName || '',
+              requestedQty: String(p.quantity || 1),
+            };
+          });
+          setLines(prefillLines);
         }
       } catch (err) {
         console.warn('Failed to load dropdowns:', err?.message);

@@ -4,22 +4,18 @@ import { SafeAreaView, RoundedScrollContainer } from '@components/containers';
 import { NavigationHeader } from '@components/Header';
 import { LoadingButton } from '@components/common/Button';
 import { TextInput as FormInput } from '@components/common/TextInput';
-import { fetchCustomersDropdown, fetchEmployeesDropdown, fetchPurposeofVisitDropdown } from '@api/dropdowns/dropdownApi';
+import { fetchCustomersOdoo, fetchEmployeesOdoo, fetchVisitPurposesOdoo, fetchVisitPlanDetailsOdoo, updateVisitPlanOdoo } from '@api/services/generalApi';
 import { DropdownSheet } from '@components/common/BottomSheets';
 import DateTimePickerModal from 'react-native-modal-datetime-picker';
 import { formatDate } from '@utils/common/date';
-import { useAuthStore } from '@stores/auth';
 import { validateFields } from '@utils/validation';
-import { put } from '@api/services/utils';
 import { showToast } from '@utils/common';
 import { useFocusEffect } from '@react-navigation/native';
-import { fetchVisitPlanDetails } from '@api/details/detailApi';
 import { OverlayLoader } from '@components/Loader';
 
 const EditVisitPlan = ({ navigation, route }) => {
 
-    const { visitPlanId } = route?.params || {}
-    const currentUser = useAuthStore(state => state.user)
+    const { visitPlanId } = route?.params || {};
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [isLoading, setIsLoading] = useState(true);
     const [isVisible, setIsVisible] = useState(false);
@@ -27,21 +23,23 @@ const EditVisitPlan = ({ navigation, route }) => {
     const [isTimePickerVisible, setIsTimePickerVisible] = useState(false);
     const [isDateTimePickerVisible, setIsDateTimePickerVisible] = useState(false);
     const [errors, setErrors] = useState({});
-    const [formData, setFormData] = useState({})
+    const [formData, setFormData] = useState({});
 
     const fetchDetails = async (visitPlanId) => {
         setIsLoading(true);
         try {
-            const [detail] = await fetchVisitPlanDetails(visitPlanId);
-            setFormData((prevFormData) => ({
-                ...prevFormData,
-                customer: { id: detail?.customer_id || '', label: detail?.customer_name?.trim() || '' },
-                selectDuration: '',
-                assignedTo: { id: detail?.visit_employee_id || '', label: detail?.visit_employee_name || '' },
-                dateAndTime: detail?.visit_date || null,
-                visitPurpose: { id: detail?.purpose_of_visit_id || '', label: detail?.purpose_of_visit_name },
-                remarks: detail?.remarks,
-            }));
+            const detail = await fetchVisitPlanDetailsOdoo(visitPlanId);
+            if (detail) {
+                setFormData((prevFormData) => ({
+                    ...prevFormData,
+                    customer: detail.customer ? { id: detail.customer.id, label: detail.customer.name?.trim() } : null,
+                    selectDuration: '',
+                    assignedTo: detail.employee ? { id: detail.employee.id, label: detail.employee.name } : null,
+                    dateAndTime: detail.visit_date || null,
+                    visitPurpose: detail.purpose ? { id: detail.purpose.id, label: detail.purpose.name } : null,
+                    remarks: detail.remarks,
+                }));
+            }
         } catch (error) {
             console.error('Error fetching visit plan details:', error);
             showToast({ type: 'error', title: 'Error', message: 'Failed to fetch visit plan details. Please try again.' });
@@ -56,19 +54,16 @@ const EditVisitPlan = ({ navigation, route }) => {
                 fetchDetails(visitPlanId);
             }
         }, [visitPlanId])
-
     );
 
     const [dropdown, setDropdown] = useState({
         customer: [],
         assignedTo: [],
-        brand: [],
         selectDuration: [
             { id: 'tomorrow', label: 'Tomorrow' },
             { id: 'custom', label: 'Custom Date' }
         ],
         visitPurpose: [],
-        remarks: [],
     });
 
     const handleFieldChange = (field, value) => {
@@ -87,14 +82,16 @@ const EditVisitPlan = ({ navigation, route }) => {
     useEffect(() => {
         const fetchDropdownData = async () => {
             try {
-                const customerDropdown = await fetchCustomersDropdown();
-                const assignedToDropdown = await fetchEmployeesDropdown();
-                const visitPurposeDropdown = await fetchPurposeofVisitDropdown();
+                const [customers, employees, purposes] = await Promise.all([
+                    fetchCustomersOdoo(),
+                    fetchEmployeesOdoo(),
+                    fetchVisitPurposesOdoo(),
+                ]);
                 setDropdown((prevDropdown) => ({
                     ...prevDropdown,
-                    customer: customerDropdown.map((data) => ({ id: data._id, label: data.name?.trim() })),
-                    assignedTo: assignedToDropdown.map((data) => ({ id: data._id, label: data.name })),
-                    visitPurpose: visitPurposeDropdown.map((data) => ({ id: data._id, label: data.name }))
+                    customer: customers.map(c => ({ id: c.id, label: c.name?.trim() })),
+                    assignedTo: employees.map(e => ({ id: e.id, label: e.name })),
+                    visitPurpose: purposes.map(p => ({ id: p.id, label: p.name })),
                 }));
             } catch (error) {
                 console.error('Error fetching dropdown data:', error);
@@ -183,30 +180,23 @@ const EditVisitPlan = ({ navigation, route }) => {
         const fieldsToValidate = ['customer', 'dateAndTime', 'visitPurpose', 'remarks'];
         if (validateForm(fieldsToValidate)) {
             setIsSubmitting(true);
-            const updateVisitPlanData = {
-                visit_plan_id: visitPlanId,
-                visit_date: formData.dateAndTime,
-                customer_id: formData.customer?.id,
-                purpose_of_visit_id: formData.visitPurpose?.id,
-                sales_person_id: currentUser?.related_profile?._id || '',
-                remarks: formData.remarks,
-                approval_status: 'Approved',
-                visit_employee_id: formData?.assignedTo?.id
-            };
             try {
-                const response = await put("/updateVisitPlan", updateVisitPlanData);
-                if (response.success) {
-                    showToast({ type: "success", title: "Success", message: response.message || "Visit Plan updated successfully" });
-                    navigation.goBack();
-                } else {
-                    showToast({ type: "error", title: "Error", message: response.message || "Update Visit Plan failed" });
-                }
+                await updateVisitPlanOdoo(visitPlanId, {
+                    customerId: formData.customer?.id,
+                    employeeId: formData.assignedTo?.id,
+                    visitDate: formData.dateAndTime instanceof Date
+                        ? formatDate(formData.dateAndTime, 'yyyy-MM-dd HH:mm:ss')
+                        : formData.dateAndTime,
+                    purposeId: formData.visitPurpose?.id,
+                    remarks: formData.remarks,
+                });
+                showToast({ type: "success", title: "Success", message: "Visit Plan updated successfully" });
+                navigation.goBack();
             } catch (error) {
                 showToast({ type: "error", title: "Error", message: "An unexpected error occurred. Please try again later." });
             } finally {
                 setIsSubmitting(false);
             }
-            setIsSubmitting(false);
         }
     };
 

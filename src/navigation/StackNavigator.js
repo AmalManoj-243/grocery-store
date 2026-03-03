@@ -6,6 +6,7 @@ import AppNavigator from "./AppNavigator";
 import { ProductsScreen, SplashScreen } from "@screens";
 import { OptionsScreen } from "@screens/Home/Options";
 import { VehicleTrackingScreen, VehicleTrackingForm } from "@screens/Home/Options/VehicleTracking";
+import { VehicleMaintenanceScreen, VehicleMaintenanceForm } from "@screens/Home/Options/VehicleMaintenance";
 import { StaffTrackingScreen, StaffTrackingForm, StaffTrackingDetails, UserLiveLocation, MyLocation } from "@screens/Home/Options/StaffTracking";
 
 import { TaskManagerScreen } from "@screens/Home/Options/TaskManager";
@@ -50,7 +51,7 @@ import { AddSpareParts, QuickServiceDetails, QuickServiceScreen, QuickServiceUpd
 import { SpareManagementsScreen } from "@screens/Home/Sections/Services/SpareManagements";
 import { QuickServiceFormTabs } from "@screens/Home/Sections/Services/Service/QuickService/QuickServiceFormTabs";
 import { EditPickupDetails, PickupDetails, PickupScreen } from "@screens/Home/Sections/Services/Service/Pickup";
-import { VisitFormTabs } from "@screens/Home/Options/Visits/VisitFormTabs";
+import VisitForm from "@screens/Home/Options/Visits/VisitForm";
 import { PurchasesScreen } from "@screens/Home/Options/Purchases";
 import { AddPriceLines, EditPriceEnquiryDetails, PriceEnquiryDetails, PriceEnquiryForm, PriceEnquiryScreen } from "@screens/Home/Options/Purchases/PriceEnquiry";
 import { AddProductLines, EditPurchaseRequisitionDetails, PurchaseRequisitionDetails, PurchaseRequisitionForm, PurchaseRequisitionScreen } from "@screens/Home/Options/Purchases/PurchaseRequisition";
@@ -65,8 +66,7 @@ import { PaymentForm, RegisterPaymentScreen } from '@screens/Home/Options/Paymen
 import { SpareManagementScreen, SpareRequestListScreen, SpareRequestForm, SpareRequestDetails, SpareIssueListScreen, SpareIssueForm, SpareReturnListScreen, SpareReturnForm } from '@screens/Home/Options/SpareManagement';
 import { EasySalesForm, EasySalesListScreen, EasySalesDetailScreen } from '@screens/Home/Options/EasySales';
 import { StockTransferScreen, StockTransferForm, StockTransferDetails } from '@screens/Home/Options/StockTransfer';
-
-
+import { MobileRepairDashboard, MobileRepairScreen, MobileRepairForm, MobileRepairDetails, DiagnosisListScreen, RepairStepsListScreen, RepairStepDetailScreen, ProductListScreen } from '@screens/Home/Options/MobileRepair';
 
 const Stack = createNativeStackNavigator();
 
@@ -242,6 +242,18 @@ const StackNavigator = () => {
       <Stack.Screen
         name="VehicleTrackingForm"
         component={VehicleTrackingForm}
+        options={{ headerShown: false }}
+      />
+
+      {/* Vehicle Maintenance */}
+      <Stack.Screen
+        name="VehicleMaintenanceScreen"
+        component={VehicleMaintenanceScreen}
+        options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="VehicleMaintenanceForm"
+        component={VehicleMaintenanceForm}
         options={{ headerShown: false }}
       />
 
@@ -455,7 +467,7 @@ const StackNavigator = () => {
       />
       <Stack.Screen
         name="VisitForm"
-        component={VisitFormTabs}
+        component={VisitForm}
         options={{ headerShown: false }}
       />
       <Stack.Screen
@@ -762,6 +774,48 @@ const StackNavigator = () => {
       <Stack.Screen
         name="SupplierPaymentCreation"
         component={SupplierPaymentCreation}
+        options={{ headerShown: false }}
+      />
+
+      {/* Mobile Repair */}
+      <Stack.Screen
+        name="MobileRepairDashboard"
+        component={MobileRepairDashboard}
+        options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="MobileRepairScreen"
+        component={MobileRepairScreen}
+        options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="MobileRepairForm"
+        component={MobileRepairForm}
+        options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="MobileRepairDetails"
+        component={MobileRepairDetails}
+        options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="DiagnosisListScreen"
+        component={DiagnosisListScreen}
+        options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="RepairStepsListScreen"
+        component={RepairStepsListScreen}
+        options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="RepairStepDetailScreen"
+        component={RepairStepDetailScreen}
+        options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="ProductListScreen"
+        component={ProductListScreen}
         options={{ headerShown: false }}
       />
     </Stack.Navigator>

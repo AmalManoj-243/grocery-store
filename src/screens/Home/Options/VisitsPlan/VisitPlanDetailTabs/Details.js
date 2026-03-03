@@ -74,7 +74,6 @@ const Details = ({ visitPlanId }) => {
       <DetailField label="Visit Date" value={formatDateTime(details?.visit_date)} />
       <DetailField multiline label="Customer Name" value={details?.customer_name?.trim() || '-'} />
       <DetailField label="Assigned To" value={details?.visit_employee_name || '-'} />
-      <DetailField label="Created By" value={details?.sales_person_name || '-'} />
       <DetailField label="Approval Status" value={details?.approval_status || '-'} />
       <DetailField label="Visit Purpose" value={details?.purpose_of_visit_name || '-'} />
       <DetailField

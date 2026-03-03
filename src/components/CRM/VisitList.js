@@ -16,8 +16,7 @@ const VisitList = ({ item, onPress }) => {
         </View>
       </View>
       <View style={styles.rightColumn}>
-        <Text style={styles.content}>{item?.site_location?.site_location_name}</Text>
-        {/* <Text style={styles.contentRight}>{{visitPurpose}}</Text> */}
+        <Text style={styles.content}>{item?.location_name || item?.purpose?.name || '-'}</Text>
       </View>
     </TouchableOpacity>
   );

@@ -6,14 +6,13 @@ import { RoundedContainer, SafeAreaView } from '@components/containers';
 import { EmptyItem, EmptyState } from '@components/common/empty';
 import { NavigationHeader } from '@components/Header';
 import { FABButton, LoadingButton, PressableInput } from '@components/common/Button';
-import { fetchCustomerVisitList } from '@api/services/generalApi';
+import { fetchCustomerVisitsOdoo, fetchCustomersOdoo, fetchEmployeesOdoo } from '@api/services/generalApi';
 import { useDataFetching } from '@hooks';
 import AnimatedLoader from '@components/Loader/AnimatedLoader';
 import Text from '@components/Text';
 import { TouchableOpacity, View, StyleSheet } from 'react-native';
 import { COLORS, FONT_FAMILY } from '@constants/theme';
 import { FontAwesome } from '@expo/vector-icons';
-import { fetchBrandsDropdown, fetchCustomersDropdown, fetchDepartmentsDropdown, fetchEmployeesDropdown } from '@api/dropdowns/dropdownApi';
 import { DropdownSheet, MultiSelectDropdownSheet } from '@components/common/BottomSheets';
 import DateTimePickerModal from 'react-native-modal-datetime-picker';
 import moment from 'moment';
@@ -46,64 +45,50 @@ const VisitScreen = ({ navigation }) => {
     customers: '',
   });
 
-  const { data, loading, fetchData, fetchMoreData } = useDataFetching(fetchCustomerVisitList);
+  const { data, loading, fetchData, fetchMoreData } = useDataFetching(fetchCustomerVisitsOdoo);
 
   useFocusEffect(
     useCallback(() => {
-      fetchData({ loginEmployeeId: currentUserId });
-    }, [currentUserId])
+      fetchData({});
+    }, [])
   );
 
   useEffect(() => {
     if (isFocused) {
-      fetchData({ loginEmployeeId: currentUserId });
+      fetchData({});
     }
   }, [isFocused]);
 
   useEffect(() => {
-    const fetchData = async () => {
+    const loadDropdowns = async () => {
       try {
-        const employeeDropdown = await fetchEmployeesDropdown();
-        const departmentsDropdown = await fetchDepartmentsDropdown();
-        const brandsDropdown = await fetchBrandsDropdown();
-        const customersDropdown = await fetchCustomersDropdown();
+        const [employees, customers] = await Promise.all([
+          fetchEmployeesOdoo(),
+          fetchCustomersOdoo(),
+        ]);
         setDropdown({
-          employees: employeeDropdown.map((data) => ({
-            id: data._id,
-            label: data.name,
-          })),
-          departments: departmentsDropdown.map((data) => ({
-            id: data._id,
-            label: data.department_name,
-          })),
-          brands: brandsDropdown.map((data) => ({
-            id: data._id,
-            label: data.brand_name,
-          })),
-          customers: customersDropdown.map((data) => ({
-            id: data._id,
-            label: data.name,
-          })),
+          employees: employees.map(e => ({ id: e.id, label: e.name })),
+          departments: [],
+          brands: [],
+          customers: customers.map(c => ({ id: c.id, label: c.name })),
         });
       } catch (error) {
         console.error("Error fetching dropdown data:", error);
       }
     };
 
-    fetchData();
+    loadDropdowns();
   }, []);
 
   const handleLoadMore = () => {
-    fetchMoreData({ loginEmployeeId: currentUserId });
+    fetchMoreData({});
   };
 
   const renderItem = ({ item }) => {
     if (item.empty) {
       return <EmptyItem />;
     }
-    const { longitude, latitude, date_time, customer, site_location, customer_contact, purpose_of_visit, remarks, _id } = item;
-    const details = { longitude, latitude, date_time, customer, site_location, customer_contact, purpose_of_visit, remarks, _id };
-    return <VisitList item={item} onPress={() => navigation.navigate('VisitDetails', { visitDetails: details })} />;
+    return <VisitList item={item} onPress={() => navigation.navigate('VisitDetails', { visitId: item.id, visitDetails: item })} />;
   };
 
   const renderEmptyState = () => (
@@ -257,18 +242,11 @@ const VisitScreen = ({ navigation }) => {
 
 
   const applyFilters = () => {
-    fetchData({
-      fromDate: formData.fromDate,
-      toDate: formData.toDate,
-      customerId: formData.customer ? formData.customer.id : '',
-      loginEmployeeId: currentUserId
-    })
-    fetchMoreData({
-      fromDate: formData.fromDate,
-      toDate: formData.toDate,
-      customerId: formData.customer ? formData.customer.id : '',
-      loginEmployeeId: currentUserId
-    })
+    const filters = {};
+    if (formData.fromDate) filters.fromDate = moment(formData.fromDate, 'DD-MM-YYYY').format('YYYY-MM-DD');
+    if (formData.toDate) filters.toDate = moment(formData.toDate, 'DD-MM-YYYY').format('YYYY-MM-DD');
+    if (formData.customer?.id) filters.customerId = formData.customer.id;
+    fetchData(filters);
   }
 
   const clearFilters = () => {

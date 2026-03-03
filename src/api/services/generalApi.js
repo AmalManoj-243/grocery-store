@@ -78,7 +78,7 @@ export const fetchVehicleTrackingTripsOdoo = async (params = {}) => {
             fields: [
               "id", "vehicle_id", "driver_id", "date", "number_plate", "start_km", "end_km", "start_trip", "end_trip", "source_id", "destination_id",
               "coolant_water", "oil_checking", "tyre_checking", "battery_checking", "fuel_checking", "daily_checks", "purpose_of_visit_id", "estimated_time",
-              "start_latitude", "start_longitude", "trip_cancel"
+              "start_latitude", "start_longitude", "trip_cancel", "start_time", "end_time"
             ],
             offset,
             limit,
@@ -128,6 +128,8 @@ export const fetchVehicleTrackingTripsOdoo = async (params = {}) => {
         start_latitude: typeof trip.start_latitude !== 'undefined' ? trip.start_latitude : '',
         start_longitude: typeof trip.start_longitude !== 'undefined' ? trip.start_longitude : '',
         trip_cancel: trip.trip_cancel || false,
+        start_time: trip.start_time || null,
+        end_time: trip.end_time || null,
       }));
   } catch (error) {
     console.error("Error fetching vehicle tracking trips from Odoo:", error);
@@ -232,12 +234,30 @@ export const createVehicleTrackingTripOdoo = async ({ payload, username = 'admin
     }
     
     const removeKeys = [
-      'fuel_amount', 'fuel_liters', 'fuel_litres', 'invoice_number', 'odometer_image',
+      'fuel_amount', 'fuel_liters', 'fuel_litres', 'odometer_image',
       'odometer_image_filename', 'odometer_image_uri', 'current_odometer',
-      'post_trip_amount', 'post_trip_litres', 'end_fuel_document', 'pre_trip_litres'
+      'post_trip_amount', 'post_trip_litres', 'end_fuel_document', 'pre_trip_litres',
+      'upload_path'
     ];
     removeKeys.forEach(k => { if (k in tripPayload) delete tripPayload[k]; });
-    // Debug: show sanitized trip payload that will be sent to Odoo (should include image_url if provided)
+
+    // Convert image_url from local file URI to base64 (same format as odometer_image)
+    if (tripPayload.image_url) {
+      try {
+        const uri = tripPayload.image_url;
+        if (uri && (uri.startsWith('file://') || uri.startsWith('/'))) {
+          const b64 = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 });
+          if (b64 && b64.length > 0) {
+            tripPayload.image_url = b64;
+            console.log('Attached image_url base64 length:', b64.length);
+          }
+        }
+      } catch (readErr) {
+        console.warn('Could not read image_url file for base64 conversion:', readErr?.message || readErr);
+      }
+    }
+
+    // Debug: show sanitized trip payload that will be sent to Odoo
     console.log('createVehicleTrackingTripOdoo: Sanitized tripPayload:', JSON.stringify(tripPayload));
 
     // Step 2: Create or update trip record via JSON-RPC
@@ -332,7 +352,23 @@ export const createVehicleTrackingTripOdoo = async ({ payload, username = 'admin
           odometer: payload.current_odometer ? Number(payload.current_odometer) : undefined,
           gps_lat: payload.start_latitude ?? payload.gps_lat ?? undefined,
           gps_long: payload.start_longitude ?? payload.gps_long ?? undefined,
+          upload_path: payload.upload_path || undefined,
         };
+        // Convert upload_path from local file URI to base64 (same format as odometer_image)
+        if (fuelPayload.upload_path) {
+          try {
+            const uri = fuelPayload.upload_path;
+            if (uri && (uri.startsWith('file://') || uri.startsWith('/'))) {
+              const b64 = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 });
+              if (b64 && b64.length > 0) {
+                fuelPayload.upload_path = b64;
+                console.log('Attached upload_path base64 length:', b64.length);
+              }
+            }
+          } catch (readErr) {
+            console.warn('Could not read upload_path file for base64 conversion:', readErr?.message || readErr);
+          }
+        }
         // If an odometer image URI exists, set filename and try to include binary (base64)
         if (payload.odometer_image) {
           try {
@@ -944,7 +980,7 @@ export const fetchAuditingOdoo = async ({ offset = 0, limit = 50 } = {}) => {
           },
         },
       },
-      { headers, timeout: 15000 }
+      { headers, timeout: reqTimeout }
     );
 
     if (response.data.error) {
@@ -1100,7 +1136,8 @@ export const fetchCustomersOdoo = async ({ offset = 0, limit = 50, searchText } 
           kwargs: {
             fields: [
               "id", "name", "email", "phone",
-              "street", "street2", "city", "zip", "country_id"
+              "street", "street2", "city", "zip", "country_id",
+              "partner_latitude", "partner_longitude"
             ],
             offset,
             limit,
@@ -1131,6 +1168,8 @@ export const fetchCustomersOdoo = async ({ offset = 0, limit = 50, searchText } 
         p.zip,
         p.country_id && Array.isArray(p.country_id) ? p.country_id[1] : ""
       ].filter(Boolean).join(", "),
+      latitude: p.partner_latitude || 0,
+      longitude: p.partner_longitude || 0,
     }));
   } catch (error) {
     console.error("fetchCustomersOdoo error:", error);
@@ -3650,6 +3689,49 @@ export const fetchSparePartProductsOdoo = async ({ offset = 0, limit = 20, searc
   }
 };
 
+// Fetch products by type (service or spare parts) for repair module
+export const fetchRepairProductsOdoo = async ({ type = 'service', offset = 0, limit = 50, searchText = '' } = {}) => {
+  try {
+    const headers = await getOdooAuthHeaders();
+    const domain = [['sale_ok', '=', true]];
+    if (type === 'service') {
+      domain.push(['type', '=', 'service']);
+    } else {
+      domain.push(['type', 'in', ['product', 'consu']]);
+    }
+    if (searchText) {
+      domain.push('|', ['name', 'ilike', searchText], ['default_code', 'ilike', searchText]);
+    }
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0', method: 'call',
+        params: {
+          model: 'product.product', method: 'search_read', args: [domain],
+          kwargs: {
+            fields: ['id', 'name', 'default_code', 'list_price', 'standard_price', 'qty_available', 'virtual_available', 'product_template_variant_value_ids'],
+            offset, limit, order: 'default_code asc, name asc',
+          },
+        },
+      },
+      { headers, withCredentials: true, timeout: 15000 }
+    );
+    if (response.data.error) return [];
+    return (response.data.result || []).map(p => ({
+      id: p.id,
+      name: p.name || '',
+      default_code: p.default_code || '',
+      list_price: p.list_price || 0,
+      cost: p.standard_price || 0,
+      qty_on_hand: p.qty_available || 0,
+      forecasted: p.virtual_available || 0,
+    }));
+  } catch (error) {
+    console.error('fetchRepairProductsOdoo error:', error?.message || error);
+    return [];
+  }
+};
+
 // Fetch job cards from Odoo
 export const fetchJobCardsOdoo = async ({ offset = 0, limit = 20, searchText = '' } = {}) => {
   try {
@@ -4405,7 +4487,7 @@ export const fetchAuditingDetailsOdoo = async (recordId) => {
           },
         },
       },
-      { headers, timeout: 15000 }
+      { headers, timeout: reqTimeout }
     );
 
     if (response.data.error) {
@@ -4432,7 +4514,7 @@ export const fetchAuditingDetailsOdoo = async (recordId) => {
             },
           },
         },
-        { headers, timeout: 15000 }
+        { headers, timeout: reqTimeout }
       );
       if (!linesResp.data.error && linesResp.data.result) {
         lines = linesResp.data.result.map(l => ({
@@ -4498,7 +4580,7 @@ export const updateAuditStateOdoo = async (recordId, newState) => {
           kwargs: {},
         },
       },
-      { headers, timeout: 15000 }
+      { headers, timeout: reqTimeout }
     );
     if (response.data.error) {
       throw new Error(response.data.error.data?.message || 'Odoo JSON-RPC error');
@@ -5240,5 +5322,2262 @@ export const stockTransferActionOdoo = async (requestId, action, companyId = nul
   } catch (error) {
     console.error(`stockTransferActionOdoo (${action}) error:`, error?.message || error);
     throw error;
+  }
+};
+
+// ============================================================
+// Vehicle Maintenance (cash.collection) API
+// ============================================================
+
+// Fetch maintenance types for dropdown
+export const fetchMaintenanceTypesOdoo = async () => {
+  try {
+    const headers = await getOdooAuthHeaders();
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          model: 'maintenance.type',
+          method: 'search_read',
+          args: [[]],
+          kwargs: {
+            fields: ['id', 'name'],
+            limit: 100,
+            order: 'name asc',
+          },
+        },
+      },
+      { headers }
+    );
+    if (response.data.error) {
+      throw new Error(response.data.error.data?.message || 'Odoo JSON-RPC error');
+    }
+    return (response.data.result || []).map(t => ({ id: t.id, name: t.name || '' }));
+  } catch (error) {
+    console.error('fetchMaintenanceTypesOdoo error:', error?.message || error);
+    throw error;
+  }
+};
+
+// Fetch vehicles from Odoo (with auth) for Vehicle Maintenance form
+export const fetchVehiclesForMaintenanceOdoo = async ({ limit = 200 } = {}) => {
+  try {
+    const headers = await getOdooAuthHeaders();
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          model: 'fleet.vehicle',
+          method: 'search_read',
+          args: [[]],
+          kwargs: {
+            fields: ['id', 'name', 'license_plate', 'driver_id'],
+            limit,
+            order: 'name asc',
+          },
+        },
+      },
+      { headers }
+    );
+    if (response.data.error) {
+      throw new Error(response.data.error.data?.message || 'Odoo JSON-RPC error');
+    }
+    return (response.data.result || []).map(v => ({
+      id: v.id,
+      name: v.name || '',
+      license_plate: v.license_plate || '',
+      driver: v.driver_id ? { id: v.driver_id[0], name: v.driver_id[1] } : null,
+    }));
+  } catch (error) {
+    console.error('fetchVehiclesForMaintenanceOdoo error:', error?.message || error);
+    throw error;
+  }
+};
+
+// Fetch partners (res.partner) from Odoo for Handover To dropdown
+export const fetchPartnersOdoo = async ({ limit = 200 } = {}) => {
+  try {
+    const headers = await getOdooAuthHeaders();
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          model: 'res.partner',
+          method: 'search_read',
+          args: [[]],
+          kwargs: {
+            fields: ['id', 'name'],
+            limit,
+            order: 'name asc',
+          },
+        },
+      },
+      { headers }
+    );
+    if (response.data.error) {
+      throw new Error(response.data.error.data?.message || 'Odoo JSON-RPC error');
+    }
+    return (response.data.result || []).map(p => ({ id: p.id, name: p.name || '' }));
+  } catch (error) {
+    console.error('fetchPartnersOdoo error:', error?.message || error);
+    throw error;
+  }
+};
+
+// Fetch vehicle maintenance records (cash.collection) by date
+export const fetchVehicleMaintenanceOdoo = async (params = {}) => {
+  const { date, offset = 0, limit = 50 } = params;
+  try {
+    let domain = [];
+    if (date) {
+      domain.push(['date', '>=', `${date} 00:00:00`]);
+      domain.push(['date', '<=', `${date} 23:59:59`]);
+    }
+    const headers = await getOdooAuthHeaders();
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          model: 'cash.collection',
+          method: 'search_read',
+          args: [domain],
+          kwargs: {
+            fields: [
+              'id', 'ref', 'date', 'vehicle_id', 'driver_id', 'number_plate',
+              'maintenance_type_id', 'company_id', 'current_km', 'amount',
+              'handover_from', 'handover_to', 'image_url', 'remarks',
+            ],
+            offset,
+            limit,
+            order: 'date desc',
+          },
+        },
+      },
+      { headers }
+    );
+    if (response.data.error) {
+      throw new Error(response.data.error.data?.message || 'Odoo JSON-RPC error');
+    }
+    const records = response.data.result || [];
+    return records.map(r => ({
+      id: r.id,
+      ref: r.ref || '',
+      date: r.date || '',
+      vehicle_id: Array.isArray(r.vehicle_id) ? r.vehicle_id[0] : null,
+      vehicle_name: Array.isArray(r.vehicle_id) ? r.vehicle_id[1] : '',
+      driver_id: Array.isArray(r.driver_id) ? r.driver_id[0] : null,
+      driver_name: Array.isArray(r.driver_id) ? r.driver_id[1] : '',
+      number_plate: r.number_plate || '',
+      maintenance_type_id: Array.isArray(r.maintenance_type_id) ? r.maintenance_type_id[0] : null,
+      maintenance_type_name: Array.isArray(r.maintenance_type_id) ? r.maintenance_type_id[1] : '',
+      company_id: Array.isArray(r.company_id) ? r.company_id[0] : null,
+      current_km: r.current_km || 0,
+      amount: r.amount || 0,
+      handover_from: r.handover_from || null,
+      handover_to: r.handover_to || null,
+      image_url: r.image_url || '',
+      remarks: r.remarks || '',
+    }));
+  } catch (error) {
+    console.error('fetchVehicleMaintenanceOdoo error:', error?.message || error);
+    throw error;
+  }
+};
+
+// Create or update a vehicle maintenance record (cash.collection)
+export const createVehicleMaintenanceOdoo = async ({ payload, username, password, db } = {}) => {
+  try {
+    const loginResp = await loginVehicleTrackingOdoo({ username, password, db });
+    const baseUrl = (ODOO_BASE_URL || '').replace(/\/$/, '');
+    const headers = await getOdooAuthHeaders();
+    if (loginResp && loginResp.cookies) headers.Cookie = loginResp.cookies;
+
+    const maintenancePayload = { ...payload };
+
+    // Convert many2one string IDs to integers
+    ['vehicle_id', 'driver_id', 'maintenance_type_id', 'company_id', 'handover_to_partner_id'].forEach(field => {
+      if (maintenancePayload[field] && typeof maintenancePayload[field] === 'string') {
+        maintenancePayload[field] = parseInt(maintenancePayload[field], 10);
+      }
+    });
+
+    // Convert image file URIs to base64 (same format as odometer_image)
+    for (const field of ['handover_from', 'handover_to', 'image_url']) {
+      if (maintenancePayload[field]) {
+        try {
+          const uri = maintenancePayload[field];
+          if (uri && (uri.startsWith('file://') || uri.startsWith('/'))) {
+            const b64 = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 });
+            if (b64 && b64.length > 0) {
+              maintenancePayload[field] = b64;
+              console.log(`Attached ${field} base64 length:`, b64.length);
+            }
+          }
+        } catch (readErr) {
+          console.warn(`Could not read ${field} file for base64:`, readErr?.message || readErr);
+        }
+      }
+    }
+
+    // Clean undefined/empty keys
+    Object.keys(maintenancePayload).forEach(k => {
+      if (maintenancePayload[k] === undefined || maintenancePayload[k] === '') {
+        delete maintenancePayload[k];
+      }
+    });
+
+    let recordId;
+
+    if (maintenancePayload.id) {
+      // Update existing record
+      recordId = maintenancePayload.id;
+      const { id: _remove, ...updatePayload } = maintenancePayload;
+      const resp = await axios.post(
+        `${baseUrl}/web/dataset/call_kw`,
+        {
+          jsonrpc: '2.0',
+          method: 'call',
+          params: {
+            model: 'cash.collection',
+            method: 'write',
+            args: [[recordId], updatePayload],
+            kwargs: {},
+          },
+        },
+        { headers, withCredentials: true, timeout: 15000 }
+      );
+      if (resp.data.error) {
+        throw new Error(resp.data.error.data?.message || 'Odoo write error');
+      }
+    } else {
+      // Create new record
+      const resp = await axios.post(
+        `${baseUrl}/web/dataset/call_kw`,
+        {
+          jsonrpc: '2.0',
+          method: 'call',
+          params: {
+            model: 'cash.collection',
+            method: 'create',
+            args: [[maintenancePayload]],
+            kwargs: {},
+          },
+        },
+        { headers, withCredentials: true, timeout: 15000 }
+      );
+      if (resp.data.error) {
+        throw new Error(resp.data.error.data?.message || 'Odoo create error');
+      }
+      const raw = resp.data.result;
+      recordId = Array.isArray(raw) ? raw[0] : (Number.isFinite(Number(raw)) ? Number(raw) : raw);
+    }
+
+    console.log('createVehicleMaintenanceOdoo success, recordId:', recordId);
+    return recordId;
+  } catch (error) {
+    console.error('createVehicleMaintenanceOdoo error:', error?.message || error);
+    throw error;
+  }
+};
+
+// ============================================================
+// Mobile Repair / Job Card API Functions
+// ============================================================
+
+// Ensure valid Odoo session — re-authenticate if cookie is missing or expired
+const ensureOdooSession = async () => {
+  const baseUrl = (ODOO_BASE_URL || '').replace(/\/+$/, '');
+  let headers = await getOdooAuthHeaders();
+  // Quick check: if no cookie at all, authenticate immediately
+  if (!headers.Cookie) {
+    console.log('[MobileRepair] No odoo_cookie found, authenticating...');
+    return await _reauthenticateOdoo();
+  }
+  // Quick verify: make a lightweight call to check session validity
+  try {
+    const resp = await axios.post(
+      `${baseUrl}/web/session/get_session_info`,
+      { jsonrpc: '2.0', method: 'call', params: {} },
+      { headers, timeout: 8000 }
+    );
+    if (resp.data?.result?.uid) {
+      return headers; // session is valid
+    }
+    console.log('[MobileRepair] Session invalid (no uid), re-authenticating...');
+    return await _reauthenticateOdoo();
+  } catch (e) {
+    console.log('[MobileRepair] Session check failed, re-authenticating...', e?.message);
+    return await _reauthenticateOdoo();
+  }
+};
+
+const _reauthenticateOdoo = async () => {
+  const baseUrl = (ODOO_BASE_URL || '').replace(/\/+$/, '');
+  try {
+    const authResp = await axios.post(
+      `${baseUrl}/web/session/authenticate`,
+      {
+        jsonrpc: '2.0', method: 'call',
+        params: { db: DEFAULT_ODOO_DB, login: DEFAULT_USERNAME, password: DEFAULT_PASSWORD },
+      },
+      { headers: { 'Content-Type': 'application/json' } }
+    );
+    if (authResp.data?.error) {
+      console.error('[MobileRepair] Auth error:', authResp.data.error?.data?.message || authResp.data.error);
+      throw new Error('Odoo authentication failed');
+    }
+    const setCookie = authResp.headers['set-cookie'] || authResp.headers['Set-Cookie'];
+    let cookieStr = '';
+    if (setCookie) {
+      cookieStr = Array.isArray(setCookie) ? setCookie.join('; ') : String(setCookie);
+    }
+    const sid = authResp.data?.result?.session_id;
+    if (!cookieStr && sid) cookieStr = `session_id=${sid}`;
+    if (cookieStr) {
+      await AsyncStorage.setItem('odoo_cookie', cookieStr);
+      console.log('[MobileRepair] Re-authenticated successfully, cookie stored');
+    } else {
+      console.warn('[MobileRepair] Auth succeeded but no cookie/session_id received');
+    }
+    const headers = { 'Content-Type': 'application/json' };
+    if (cookieStr) headers.Cookie = cookieStr;
+    return headers;
+  } catch (error) {
+    console.error('[MobileRepair] _reauthenticateOdoo error:', error?.message || error);
+    throw error;
+  }
+};
+
+const JOB_CARD_MODELS = ['job.card', 'mobile.repair.job.card', 'repair.order'];
+
+// Fuzzy match stage name to a known stage category (used by moveJobCardToNextStageOdoo)
+const matchStage = (name) => {
+  if (!name) return 'draft';
+  const n = name.toLowerCase().trim();
+  if (n.includes('draft')) return 'draft';
+  if (n.includes('inspect')) return 'inspection';
+  if (n.includes('quotation') || n.includes('quote')) return 'quotation';
+  if (n.includes('repair') || n.includes('progress')) return 'repair';
+  if (n.includes('complete') || n.includes('done')) return 'completed';
+  if (n.includes('cancel')) return 'cancelled';
+  return 'draft';
+};
+
+const callOdooWithModelFallback = async (models, method, args, kwargs, headers, reqTimeout = 15000) => {
+  const baseUrl = (ODOO_BASE_URL || '').replace(/\/+$/, '');
+  const url = `${baseUrl}/web/dataset/call_kw`;
+
+  // Check if an RPC error means "model not found" (should try next model)
+  const isModelNotFound = (err) => {
+    const msg = (err?.data?.message || err?.message || '').toLowerCase();
+    return msg.includes('not found') || msg.includes('does not exist') ||
+           msg.includes('no module named') || msg.includes('not installed');
+  };
+
+  let lastError = null;
+  for (const model of models) {
+    try {
+      console.log(`[MobileRepair] callOdoo: ${model}.${method}`);
+      const resp = await axios.post(
+        url,
+        { jsonrpc: '2.0', method: 'call', params: { model, method, args, kwargs } },
+        { headers, timeout: reqTimeout }
+      );
+      if (resp.data.error) {
+        if (resp.data.error?.data?.name === 'odoo.http.SessionExpiredException') {
+          console.log('[MobileRepair] Session expired, re-authenticating...');
+          const newHeaders = await _reauthenticateOdoo();
+          const retryResp = await axios.post(
+            url,
+            { jsonrpc: '2.0', method: 'call', params: { model, method, args, kwargs } },
+            { headers: newHeaders, timeout: reqTimeout }
+          );
+          if (retryResp.data.error) {
+            lastError = retryResp.data.error;
+            if (!isModelNotFound(retryResp.data.error)) throw lastError;
+            continue;
+          }
+          return { result: retryResp.data.result, model };
+        }
+        const rpcErr = resp.data.error;
+        console.log(`[MobileRepair] ${model}.${method} RPC error:`, rpcErr?.data?.message || '');
+        lastError = rpcErr;
+        // If model exists but call failed (validation error etc), throw immediately
+        if (!isModelNotFound(rpcErr)) throw rpcErr;
+        continue;
+      }
+      return { result: resp.data.result, model };
+    } catch (e) {
+      // If it's a thrown RPC error (not HTTP), re-throw it
+      if (e?.data?.message || e?.message?.includes('mandatory')) throw e;
+      console.log(`[MobileRepair] ${model}.${method} HTTP error:`, e?.response?.status || e?.message || '');
+      lastError = e;
+      continue;
+    }
+  }
+  throw lastError || new Error('All model names failed');
+};
+
+export const fetchJobCardsListOdoo = async ({ offset = 0, limit = 30, searchText = '' } = {}) => {
+  try {
+    const headers = await ensureOdooSession();
+    let domain = [];
+    if (searchText) {
+      domain = ['|', ['name', 'ilike', searchText], ['partner_id', 'ilike', searchText]];
+    }
+    const { result } = await callOdooWithModelFallback(
+      JOB_CARD_MODELS, 'search_read', [],
+      { domain, fields: [], offset, limit, order: 'create_date desc' }, headers
+    );
+    // Map using correct Odoo field names from job.card model
+    return (result || []).map(jc => ({
+      id: jc.id,
+      ref: jc.name || '',                                               // name = "Job Card No."
+      partner_name: Array.isArray(jc.partner_id) ? jc.partner_id[1] : '',
+      phone: jc.phone || '',
+      device_brand: Array.isArray(jc.brand_id) ? jc.brand_id[1] : '',   // brand_id
+      device_model: Array.isArray(jc.model_id) ? jc.model_id[1] : '',   // model_id
+      stage_id: Array.isArray(jc.stage_id) ? jc.stage_id[0] : jc.stage_id,
+      stage_name: Array.isArray(jc.stage_id) ? jc.stage_id[1] : (jc.state || 'Draft'),
+      priority: jc.priority || '0',
+      receiving_date: jc.receiving_date || '',
+      expected_delivery_date: jc.delivery_date || '',                    // delivery_date
+      assigned_to: Array.isArray(jc.assigned_to) ? jc.assigned_to[1] : '',
+      repair_team: Array.isArray(jc.team_id) ? jc.team_id[1] : '',      // team_id
+      total_amount: jc.total_amount || 0,
+      issue_complaint: jc.issue || '',                                   // issue
+    }));
+  } catch (error) {
+    console.error('fetchJobCardsListOdoo error:', error?.message || error);
+    return [];
+  }
+};
+
+// ---- Dashboard Statistics ----
+export const fetchJobCardDashboardOdoo = async () => {
+  try {
+    const headers = await ensureOdooSession();
+
+    // 1. Fetch ALL job cards with ALL fields (fields:[] = return everything)
+    const { result: allCards } = await callOdooWithModelFallback(
+      JOB_CARD_MODELS, 'search_read', [],
+      { domain: [], fields: [], limit: 0 },
+      headers
+    );
+    const cards = allCards || [];
+    console.log('[Dashboard] Total cards fetched:', cards.length);
+    // Log all field names from first card to discover actual stage/type field names
+    if (cards.length > 0) {
+      console.log('[Dashboard] ALL FIELD NAMES:', Object.keys(cards[0]).join(', '));
+      // Log fields that might be stage-related
+      const stageFields = Object.entries(cards[0]).filter(([k]) =>
+        k.includes('stage') || k.includes('state') || k.includes('status') || k.includes('step')
+      );
+      console.log('[Dashboard] Stage-related fields:', JSON.stringify(stageFields));
+      // Log fields that might be inspection/delivery related
+      const typeFields = Object.entries(cards[0]).filter(([k]) =>
+        k.includes('inspect') || k.includes('delivery') || k.includes('type')
+      );
+      console.log('[Dashboard] Type-related fields:', JSON.stringify(typeFields));
+    }
+
+    // 2. Fetch ALL field metadata so we can find selection labels
+    let inspLabels = {};
+    let delLabels = {};
+    try {
+      const { result: fieldsMeta } = await callOdooWithModelFallback(
+        JOB_CARD_MODELS, 'fields_get', [],
+        { attributes: ['type', 'selection', 'string'] }, headers
+      );
+      // Find all selection fields and log them
+      const selectionFields = Object.entries(fieldsMeta || {}).filter(([, v]) => v.type === 'selection');
+      console.log('[Dashboard] Selection fields:', selectionFields.map(([k, v]) => `${k}: ${JSON.stringify(v.selection)}`).join(' | '));
+
+      // Try known field names for inspection/delivery
+      const inspField = fieldsMeta?.inspection_type || fieldsMeta?.inspect_type;
+      const delField = fieldsMeta?.delivery_type || fieldsMeta?.deliver_type;
+      if (inspField?.selection) {
+        inspField.selection.forEach(([val, label]) => { inspLabels[val] = label; });
+      }
+      if (delField?.selection) {
+        delField.selection.forEach(([val, label]) => { delLabels[val] = label; });
+      }
+      console.log('[Dashboard] inspLabels:', JSON.stringify(inspLabels));
+      console.log('[Dashboard] delLabels:', JSON.stringify(delLabels));
+    } catch (e) {
+      console.log('[Dashboard] fields_get failed:', e?.message);
+    }
+
+    // 3. Count by stage
+    const stageCounts = { draft: 0, inspection: 0, quotation: 0, repair: 0, completed: 0, cancelled: 0 };
+    const inspectionTypes = {};
+    const deliveryTypes = {};
+
+    cards.forEach((jc, idx) => {
+      // --- Stage ---
+      // Try multiple possible field names for stage
+      const stageVal = jc.stage_id || jc.stage || jc.state || jc.status || '';
+      let stageName = '';
+      if (Array.isArray(stageVal) && stageVal.length >= 2) {
+        stageName = stageVal[1];
+      } else if (typeof stageVal === 'string') {
+        stageName = stageVal;
+      }
+      const cat = matchStage(stageName);
+      if (idx < 5) console.log(`[Dashboard] Card #${jc.id} stage: raw=${JSON.stringify(stageVal)} name="${stageName}" → ${cat}`);
+      if (stageCounts[cat] !== undefined) stageCounts[cat]++;
+
+      // --- Inspection type ---
+      const iRaw = jc.inspection_type || jc.inspect_type || '';
+      if (iRaw && iRaw !== false) {
+        const iLabel = inspLabels[iRaw] || iRaw;
+        inspectionTypes[iLabel] = (inspectionTypes[iLabel] || 0) + 1;
+      }
+
+      // --- Delivery type ---
+      const dRaw = jc.delivery_type || jc.deliver_type || '';
+      if (dRaw && dRaw !== false) {
+        const dLabel = delLabels[dRaw] || dRaw;
+        deliveryTypes[dLabel] = (deliveryTypes[dLabel] || 0) + 1;
+      }
+    });
+
+    // Add zero-count entries for all selection options
+    Object.values(inspLabels).forEach(label => {
+      if (inspectionTypes[label] === undefined) inspectionTypes[label] = 0;
+    });
+    Object.values(delLabels).forEach(label => {
+      if (deliveryTypes[label] === undefined) deliveryTypes[label] = 0;
+    });
+
+    const total = cards.length;
+    const completed = stageCounts.completed;
+    const pending = total - completed - stageCounts.cancelled;
+
+    console.log('[Dashboard] stageCounts:', JSON.stringify(stageCounts));
+    console.log('[Dashboard] inspectionTypes:', JSON.stringify(inspectionTypes));
+    console.log('[Dashboard] deliveryTypes:', JSON.stringify(deliveryTypes));
+
+    return {
+      stageCounts,
+      statistics: { total, completed, pending },
+      inspectionTypes,
+      deliveryTypes,
+    };
+  } catch (error) {
+    console.error('fetchJobCardDashboardOdoo error:', error?.message || error);
+    return {
+      stageCounts: { draft: 0, inspection: 0, quotation: 0, repair: 0, completed: 0, cancelled: 0 },
+      statistics: { total: 0, completed: 0, pending: 0 },
+      inspectionTypes: {},
+      deliveryTypes: {},
+    };
+  }
+};
+
+// Character-by-character tag removal — works on all JS engines including Hermes
+const _removeTags = (str) => {
+  let out = '';
+  let inTag = false;
+  for (let i = 0; i < str.length; i++) {
+    if (str[i] === '<') { inTag = true; continue; }
+    if (str[i] === '>') { inTag = false; continue; }
+    if (!inTag) out += str[i];
+  }
+  return out;
+};
+const _decodeEntities = (str) => {
+  let t = str;
+  t = t.replace(/&nbsp;/gi, ' ');
+  t = t.replace(/&amp;/gi, '&');
+  t = t.replace(/&lt;/gi, '<');
+  t = t.replace(/&gt;/gi, '>');
+  t = t.replace(/&quot;/gi, '"');
+  t = t.replace(/&#39;/gi, "'");
+  t = t.replace(/&#(\d+);/g, (_, n) => String.fromCharCode(parseInt(n, 10)));
+  t = t.replace(/&[a-zA-Z]+;/g, ' ');
+  return t;
+};
+// Strip ALL HTML from Odoo fields — 3 full passes (strip → decode → strip → decode → strip)
+const stripOdooHtml = (html) => {
+  if (!html || typeof html !== 'string') return html || '';
+  let t = html;
+  // Convert block elements to newlines
+  t = t.replace(/<br\s*\/?>/gi, '\n');
+  t = t.replace(/<\/p>/gi, '\n');
+  t = t.replace(/<\/div>/gi, '\n');
+  t = t.replace(/<\/tr>/gi, '\n');
+  t = t.replace(/<\/li>/gi, '\n');
+  t = t.replace(/<li[^>]*>/gi, '- ');
+  // Pass 1: strip tags → decode entities
+  t = _removeTags(t);
+  t = _decodeEntities(t);
+  // Pass 2: strip again → decode again (handles double-encoded)
+  t = _removeTags(t);
+  t = _decodeEntities(t);
+  // Pass 3: final strip
+  t = _removeTags(t);
+  // Clean whitespace
+  t = t.replace(/\n{3,}/g, '\n\n');
+  t = t.replace(/[ \t]{2,}/g, ' ');
+  return t.trim();
+};
+
+export const fetchJobCardDetailsOdoo = async (jobCardId) => {
+  try {
+    const headers = await ensureOdooSession();
+    const { result } = await callOdooWithModelFallback(
+      JOB_CARD_MODELS, 'read', [[jobCardId]], { fields: [] }, headers
+    );
+    const jc = Array.isArray(result) && result.length > 0 ? result[0] : null;
+    if (!jc) return null;
+    console.log('[MobileRepair] Raw job card data - stage_id:', jc.stage_id, 'state:', jc.state, 'status:', jc.status);
+    // Log all issue-related fields to find the correct field name
+    const issueFields = Object.keys(jc).filter(k => k.includes('issue') || k.includes('complaint') || k.includes('problem') || k.includes('description'));
+    console.log('[MobileRepair] Issue-related fields:', JSON.stringify(issueFields.map(f => f + '=' + JSON.stringify(jc[f]))));
+    console.log('[MobileRepair] jc.issue =', JSON.stringify(jc.issue), '| jc.issue_description =', JSON.stringify(jc.issue_description), '| jc.complaint =', JSON.stringify(jc.complaint));
+    const m2o = (val) => Array.isArray(val) ? { id: val[0], name: val[1] } : (val ? { id: val, name: '' } : null);
+    // Stage: try stage_id (Many2one), then fall back to state/status (Selection field)
+    let stage = m2o(jc.stage_id);
+    if (!stage || !stage.name) {
+      const stateName = jc.state || jc.status || '';
+      if (stateName) {
+        // Convert selection value to display name
+        const stateMap = {
+          'draft': 'Draft', 'inspection': 'In Inspection', 'in_inspection': 'In Inspection',
+          'quotation': 'Quotation', 'quote': 'Quotation',
+          'repair': 'Repair', 'in_repair': 'Repair', 'in_progress': 'Repair',
+          'done': 'Completed', 'completed': 'Completed', 'complete': 'Completed',
+          'cancel': 'Cancelled', 'cancelled': 'Cancelled',
+        };
+        stage = { id: 0, name: stateMap[stateName.toLowerCase()] || stateName };
+      }
+    }
+    // Map using correct Odoo field names from job.card model
+    return {
+      id: jc.id, ref: jc.name || '',                          // name = "Job Card No."
+      partner: m2o(jc.partner_id), phone: jc.phone || '', email: jc.email || '',
+      priority: jc.priority || '0',
+      device_brand: m2o(jc.brand_id),                          // brand_id (not device_brand_id)
+      device_series: m2o(jc.series_id),                        // series_id (not device_series_id)
+      device_model: m2o(jc.model_id),                          // model_id (not device_model_id)
+      imei_1: jc.imei_1 || '', imei_2: jc.imei_2 || '',
+      device_password: jc.device_password || '',
+      physical_condition: jc.device_condition || '',            // device_condition (not physical_condition)
+      under_warranty: jc.is_warranty || false,                  // is_warranty (not under_warranty)
+      issue_type: m2o(jc.issue_type_id),                          // many2one
+      issue_type_ids: jc.issue_type_ids || [],                     // many2many
+      // "Issue / Complaint": use issue text, fallback to issue type name if issue is empty/dash
+      issue_complaint: (jc.issue && jc.issue !== '-' && jc.issue !== false) ? jc.issue
+        : (Array.isArray(jc.issue_type_id) ? jc.issue_type_id[1] : '') || '',
+      issue_notes: jc.issue_notes || '',                           // "Additional Issue Details"
+      accessories_received: jc.accessories || '',               // accessories (not accessories_received)
+      receiving_date: jc.receiving_date || '',
+      expected_delivery_date: jc.delivery_date || '',           // delivery_date (not expected_delivery_date)
+      delivery_type: jc.delivery_type || '', inspection_type: jc.inspection_type || '',
+      repair_team: m2o(jc.team_id),                            // team_id (not repair_team_id)
+      assigned_to: m2o(jc.assigned_to),
+      responsible: m2o(jc.responsible_id),
+      inspection_date: jc.inspection_date || '', completion_date: jc.completion_date || '',
+      stage, state: jc.state || '',
+      sale_order: m2o(jc.sale_order_id), easy_sales: m2o(jc.easy_sales_id), task: m2o(jc.task_id),
+      total_amount: jc.total_amount || 0,
+      inspection_notes: stripOdooHtml(jc.inspection_notes || ''),
+      checklist_ids: jc.checklist_ids || [],
+      repair_step_ids: jc.repair_step_ids || [],
+      service_line_ids: jc.service_line_ids || [],
+      spare_part_ids: jc.spare_part_line_ids || [],
+      total_service_charge: jc.total_service_charge || 0,
+      diagnosis_result: stripOdooHtml(jc.ai_diagnosis || ''),   // strip Odoo HTML at API level
+      create_date: jc.create_date || '',
+      sale_order_count: jc.sale_order_count || 0,
+      spare_request_count: jc.spare_request_count || 0,
+      // Estimation fields
+      estimated_hours: jc.estimated_hours || jc.estimated_time || 0,
+      estimated_parts_cost: jc.estimated_parts_cost || jc.parts_cost || 0,
+      estimated_labor_cost: jc.estimated_labor_cost || jc.labor_cost || 0,
+      total_estimated_cost: jc.total_estimated_cost || jc.estimated_total || jc.total_cost || 0,
+      // Symptom IDs
+      symptom_ids: jc.symptom_ids || jc.symptom_line_ids || [],
+    };
+  } catch (error) {
+    console.error('fetchJobCardDetailsOdoo error:', error?.message || error);
+    return null;
+  }
+};
+
+// ---- Diagnosis Records ----
+const DIAGNOSIS_MODELS = ['job.card.diagnosis', 'diagnosis.line', 'repair.diagnosis', 'mobile.repair.diagnosis'];
+
+export const fetchDiagnosisListOdoo = async ({ jobCardId = null, offset = 0, limit = 50 } = {}) => {
+  try {
+    const headers = await ensureOdooSession();
+    let domain = [];
+    if (jobCardId) {
+      domain = [['job_card_id', '=', jobCardId]];
+    }
+    const { result } = await callOdooWithModelFallback(
+      DIAGNOSIS_MODELS, 'search_read', [],
+      { domain, fields: [], offset, limit, order: 'id desc' }, headers
+    );
+    const records = result || [];
+    console.log('[Diagnosis] Fetched:', records.length);
+    if (records.length > 0) console.log('[Diagnosis] Sample keys:', Object.keys(records[0]).join(', '));
+    return records.map(r => ({
+      id: r.id,
+      job_card_ref: Array.isArray(r.job_card_id) ? r.job_card_id[1] : (r.job_card_id || ''),
+      job_card_id: Array.isArray(r.job_card_id) ? r.job_card_id[0] : r.job_card_id,
+      test_name: r.test_name || r.name || '',
+      category: Array.isArray(r.category_id) ? r.category_id[1] : (r.category || r.category_id || ''),
+      result: r.result || r.test_result || r.state || 'not_tested',
+      ai_confidence: r.ai_confidence || r.confidence || 0,
+      root_cause: Array.isArray(r.root_cause_id) ? r.root_cause_id[1] : (r.root_cause || ''),
+    }));
+  } catch (error) {
+    console.error('fetchDiagnosisListOdoo error:', error?.message || error);
+    return [];
+  }
+};
+
+// ---- Repair Steps ----
+const REPAIR_STEP_MODELS = ['repair.step', 'job.card.repair.step', 'repair.step.line', 'mobile.repair.step'];
+
+export const fetchRepairStepsListOdoo = async ({ jobCardId = null, offset = 0, limit = 50 } = {}) => {
+  try {
+    const headers = await ensureOdooSession();
+    let domain = [];
+    if (jobCardId) {
+      domain = [['job_card_id', '=', jobCardId]];
+    }
+    const { result } = await callOdooWithModelFallback(
+      REPAIR_STEP_MODELS, 'search_read', [],
+      { domain, fields: [], offset, limit, order: 'id asc' }, headers
+    );
+    const records = result || [];
+    console.log('[RepairSteps] Fetched:', records.length);
+    if (records.length > 0) console.log('[RepairSteps] Sample keys:', Object.keys(records[0]).join(', '));
+    if (records.length > 0) {
+      console.log('[RepairSteps] RAW FIRST RECORD:', JSON.stringify(records[0], null, 2));
+    }
+    return records.map(r => ({
+      id: r.id,
+      job_card_ref: Array.isArray(r.job_card_id) ? r.job_card_id[1] : (r.job_card_id || ''),
+      job_card_id: Array.isArray(r.job_card_id) ? r.job_card_id[0] : r.job_card_id,
+      step_title: r.step_title || r.name || '',
+      difficulty: r.difficulty || 'easy',
+      estimated_minutes: r.estimated_minutes || r.estimated_time || 0,
+      status: r.status || r.state || 'pending',
+      source: r.source || '',
+      technician_notes: r.technician_notes || r.notes || '',
+    }));
+  } catch (error) {
+    console.error('fetchRepairStepsListOdoo error:', error?.message || error);
+    return [];
+  }
+};
+
+export const fetchRepairStepDetailOdoo = async (stepId) => {
+  try {
+    const headers = await ensureOdooSession();
+    const { result } = await callOdooWithModelFallback(
+      REPAIR_STEP_MODELS, 'read', [[stepId]], { fields: [] }, headers
+    );
+    const r = Array.isArray(result) ? result[0] : result;
+    if (!r) return null;
+    console.log('[RepairStepDetail] Keys:', Object.keys(r).join(', '));
+    return {
+      id: r.id,
+      job_card_ref: Array.isArray(r.job_card_id) ? r.job_card_id[1] : (r.job_card_id || ''),
+      job_card_id: Array.isArray(r.job_card_id) ? r.job_card_id[0] : r.job_card_id,
+      step_title: r.step_title || r.name || '',
+      difficulty: r.difficulty || 'easy',
+      estimated_minutes: r.estimated_minutes || r.estimated_time || 0,
+      status: r.status || r.state || 'pending',
+      source: r.source || '',
+      source_url: r.source_url || '',
+      instructions: r.instructions || r.description || '',
+      parts_used: Array.isArray(r.parts_used_ids) ? r.parts_used_ids : (r.parts_used || []),
+      part_cost: r.part_cost || r.parts_cost || 0,
+      before_photo: r.before_photo || r.before_image || false,
+      after_photo: r.after_photo || r.after_image || false,
+      technician_notes: r.technician_notes || r.notes || '',
+    };
+  } catch (error) {
+    console.error('fetchRepairStepDetailOdoo error:', error?.message || error);
+    return null;
+  }
+};
+
+export const updateRepairStepStatusOdoo = async (stepId, status) => {
+  try {
+    const headers = await ensureOdooSession();
+    // Try action methods first (action_done, action_skip, action_fail)
+    const actionMap = { done: 'action_done', skip: 'action_skip', failed: 'action_fail' };
+    const actionMethod = actionMap[status];
+    if (actionMethod) {
+      try {
+        await callOdooWithModelFallback(
+          REPAIR_STEP_MODELS, actionMethod, [[stepId]], {}, headers
+        );
+        console.log(`[RepairStep] ${actionMethod} succeeded for step ${stepId}`);
+        return true;
+      } catch (e) {
+        console.log(`[RepairStep] ${actionMethod} failed, falling back to write:`, e?.message);
+      }
+    }
+    // Fallback: write status directly
+    await callOdooWithModelFallback(
+      REPAIR_STEP_MODELS, 'write', [[stepId], { status }], {}, headers
+    );
+    console.log(`[RepairStep] write status=${status} succeeded for step ${stepId}`);
+    return true;
+  } catch (error) {
+    console.error('updateRepairStepStatusOdoo error:', error?.message || error);
+    throw new Error('Failed to update repair step status');
+  }
+};
+
+export const deleteRepairStepOdoo = async (stepId) => {
+  try {
+    const headers = await ensureOdooSession();
+    await callOdooWithModelFallback(
+      REPAIR_STEP_MODELS, 'unlink', [[stepId]], {}, headers
+    );
+    return true;
+  } catch (error) {
+    console.error('deleteRepairStepOdoo error:', error?.message || error);
+    throw error;
+  }
+};
+
+export const fetchJobCardStagesOdoo = async () => {
+  try {
+    const headers = await ensureOdooSession();
+
+    // Step 1: Discover the real stage model from job.card's stage_id field
+    let stageModelName = null;
+    try {
+      const { result: fields } = await callOdooWithModelFallback(
+        JOB_CARD_MODELS, 'fields_get', [],
+        { attributes: ['type', 'relation', 'selection'] }, headers
+      );
+      if (fields?.stage_id?.type === 'many2one' && fields?.stage_id?.relation) {
+        stageModelName = fields.stage_id.relation;
+        console.log('[MobileRepair] Discovered stage model:', stageModelName);
+      }
+    } catch {}
+
+    // Step 2: Try discovered model first, then known fallbacks
+    const modelsToTry = [...new Set([
+      stageModelName, 'mobile.repair.stage', 'job.card.stage', 'repair.stage',
+    ].filter(Boolean))];
+
+    for (const model of modelsToTry) {
+      try {
+        const resp = await axios.post(
+          `${ODOO_BASE_URL}/web/dataset/call_kw`,
+          { jsonrpc: '2.0', method: 'call', params: {
+            model, method: 'search_read', args: [],
+            kwargs: { domain: [], fields: ['id', 'name', 'sequence'], order: 'sequence asc', limit: 20 },
+          }},
+          { headers, timeout: reqTimeout }
+        );
+        if (!resp.data?.error && resp.data?.result?.length > 0) {
+          console.log('[MobileRepair] Loaded ' + resp.data.result.length + ' stages from ' + model);
+          return resp.data.result.map(s => ({ id: s.id, name: s.name || '', sequence: s.sequence || 0 }));
+        }
+      } catch { continue; }
+    }
+
+    // Step 3: If no stage model works, build stages from state selection values
+    try {
+      const { result: fields } = await callOdooWithModelFallback(
+        JOB_CARD_MODELS, 'fields_get', [],
+        { attributes: ['type', 'selection'] }, headers
+      );
+      if (fields?.state?.selection && Array.isArray(fields.state.selection)) {
+        console.log('[MobileRepair] Using state selection values as stages');
+        return fields.state.selection.map(([value, label], idx) => ({
+          id: value,
+          name: label,
+          sequence: idx + 1,
+          isStateSelection: true,
+        }));
+      }
+    } catch {}
+
+    // Absolute fallback — use state values (not numeric IDs)
+    return [
+      { id: 'draft', name: 'Draft', sequence: 1, isStateSelection: true },
+      { id: 'in_inspection', name: 'In Inspection', sequence: 2, isStateSelection: true },
+      { id: 'quotation', name: 'Quotation', sequence: 3, isStateSelection: true },
+      { id: 'repair', name: 'Repair', sequence: 4, isStateSelection: true },
+      { id: 'done', name: 'Completed', sequence: 5, isStateSelection: true },
+    ];
+  } catch (error) {
+    console.error('fetchJobCardStagesOdoo error:', error?.message || error);
+    return [];
+  }
+};
+
+export const createJobCardOdoo = async (payload) => {
+  try {
+    const headers = await ensureOdooSession();
+    const data = { ...payload };
+    // Convert relational fields to integer IDs
+    ['partner_id', 'brand_id', 'series_id', 'model_id', 'team_id', 'assigned_to', 'responsible_id', 'issue_type_id'].forEach(f => {
+      if (data[f] && typeof data[f] === 'object') data[f] = data[f].id;
+      if (data[f] && typeof data[f] === 'string') {
+        const n = parseInt(data[f], 10);
+        if (!isNaN(n)) data[f] = n; else delete data[f];
+      }
+    });
+    // Remove empty/null values
+    Object.keys(data).forEach(k => { if (data[k] === undefined || data[k] === '' || data[k] === null) delete data[k]; });
+
+    // Discover valid fields via fields_get and strip unknown ones (prevents 400/error)
+    try {
+      const { result: validFields } = await callOdooWithModelFallback(
+        JOB_CARD_MODELS, 'fields_get', [], { attributes: ['type'] }, headers
+      );
+      if (validFields) {
+        const validSet = new Set(Object.keys(validFields));
+        Object.keys(data).forEach(k => {
+          if (k !== 'id' && !validSet.has(k)) {
+            console.log(`[MobileRepair] createJobCard: removing unknown field "${k}"`);
+            delete data[k];
+          }
+        });
+      }
+    } catch (e) {
+      console.log('[MobileRepair] fields_get check failed, sending as-is:', e?.message);
+    }
+
+    console.log('[MobileRepair] createJobCard payload keys:', Object.keys(data).join(', '));
+    console.log('[MobileRepair] createJobCard issue value:', JSON.stringify(data.issue), '| issue_type_id:', data.issue_type_id);
+
+    if (data.id) {
+      const id = data.id; delete data.id;
+      await callOdooWithModelFallback(JOB_CARD_MODELS, 'write', [[id], data], {}, headers);
+      return id;
+    } else {
+      const { result } = await callOdooWithModelFallback(JOB_CARD_MODELS, 'create', [data], {}, headers);
+      return Array.isArray(result) ? result[0] : result;
+    }
+  } catch (error) {
+    console.error('createJobCardOdoo error:', error?.message || error);
+    throw error;
+  }
+};
+
+export const updateJobCardStageOdoo = async (jobCardId, stageId) => {
+  try {
+    const headers = await ensureOdooSession();
+    // If stageId is a string, it's a state selection value — write state field
+    if (typeof stageId === 'string') {
+      await callOdooWithModelFallback(JOB_CARD_MODELS, 'write', [[jobCardId], { state: stageId }], {}, headers);
+    } else {
+      await callOdooWithModelFallback(JOB_CARD_MODELS, 'write', [[jobCardId], { stage_id: stageId }], {}, headers);
+    }
+    return true;
+  } catch (error) {
+    console.error('updateJobCardStageOdoo error:', error?.message || error);
+    throw error;
+  }
+};
+
+// Move job card to next stage — tries action methods first, then write state/stage_id
+export const moveJobCardToNextStageOdoo = async (jobCardId, targetState) => {
+  const headers = await ensureOdooSession();
+
+  // Map target state to action method names to try
+  const ACTION_METHODS = {
+    'inspection': ['action_start_inspection', 'action_inspect', 'action_in_inspection'],
+    'quotation': ['action_create_quotation', 'action_quotation'],
+    'repair': ['action_start_repair', 'action_repair'],
+    'completed': ['action_done', 'action_complete', 'action_mark_completed'],
+    'cancelled': ['action_cancel'],
+  };
+
+  // Step 1: Try action methods on the model
+  const methods = ACTION_METHODS[targetState] || [];
+  for (const method of methods) {
+    try {
+      await callOdooWithModelFallback(JOB_CARD_MODELS, method, [[jobCardId]], {}, headers);
+      console.log('[MobileRepair] Stage transition via ' + method + ' succeeded');
+      return true;
+    } catch (e) {
+      console.log('[MobileRepair] Action ' + method + ' failed:', e?.message || e?.data?.message || '');
+      continue;
+    }
+  }
+
+  // Step 2: Try writing state field directly
+  const STATE_VALUES = {
+    'inspection': ['in_inspection', 'inspection', 'inspect'],
+    'quotation': ['quotation', 'quote'],
+    'repair': ['repair', 'in_repair', 'in_progress'],
+    'completed': ['done', 'completed', 'complete'],
+    'cancelled': ['cancelled', 'cancel'],
+  };
+
+  const stateValues = STATE_VALUES[targetState] || [targetState];
+  for (const stateVal of stateValues) {
+    try {
+      await callOdooWithModelFallback(JOB_CARD_MODELS, 'write', [[jobCardId], { state: stateVal }], {}, headers);
+      console.log('[MobileRepair] Stage transition via state=' + stateVal + ' succeeded');
+      return true;
+    } catch { continue; }
+  }
+
+  // Step 3: Last resort — discover stage model and write stage_id
+  try {
+    const { result: fields } = await callOdooWithModelFallback(
+      JOB_CARD_MODELS, 'fields_get', [],
+      { attributes: ['type', 'relation'] }, headers
+    );
+    if (fields?.stage_id?.relation) {
+      const stageModel = fields.stage_id.relation;
+      const resp = await axios.post(
+        `${ODOO_BASE_URL}/web/dataset/call_kw`,
+        { jsonrpc: '2.0', method: 'call', params: {
+          model: stageModel, method: 'search_read', args: [],
+          kwargs: { domain: [], fields: ['id', 'name', 'sequence'], order: 'sequence asc', limit: 20 },
+        }},
+        { headers, timeout: reqTimeout }
+      );
+      if (!resp.data?.error && resp.data?.result) {
+        const allStages = resp.data.result;
+        const target = allStages.find(s => matchStage(s.name) === targetState);
+        if (target) {
+          await callOdooWithModelFallback(JOB_CARD_MODELS, 'write', [[jobCardId], { stage_id: target.id }], {}, headers);
+          console.log('[MobileRepair] Stage transition via stage_id=' + target.id + ' succeeded');
+          return true;
+        }
+      }
+    }
+  } catch {}
+
+  throw new Error('Failed to move job card to ' + targetState);
+};
+
+// ---- Model Discovery via fields_get ----
+// Discovers the actual Odoo model names for Many2one fields on job.card
+let _discoveredRelatedModels = null;
+
+export const discoverJobCardRelatedModelsOdoo = async () => {
+  if (_discoveredRelatedModels) return _discoveredRelatedModels;
+  try {
+    const headers = await ensureOdooSession();
+    const { result } = await callOdooWithModelFallback(
+      JOB_CARD_MODELS, 'fields_get', [],
+      { attributes: ['type', 'relation', 'string'] }, headers
+    );
+    if (!result) return null;
+
+    const models = {};
+    const fieldMap = {
+      'device_brand_id': 'brand',
+      'device_series_id': 'series',
+      'device_model_id': 'model',
+      'repair_team_id': 'team',
+      'stage_id': 'stage',
+      'assigned_to': 'user',
+      'responsible_id': 'responsible',
+    };
+
+    for (const [field, key] of Object.entries(fieldMap)) {
+      if (result[field] && result[field].relation) {
+        models[key] = result[field].relation;
+      }
+    }
+    console.log('[MobileRepair] Discovered related models:', JSON.stringify(models));
+    _discoveredRelatedModels = models;
+    return models;
+  } catch (error) {
+    console.error('[MobileRepair] discoverModels error:', error?.message || error);
+    return null;
+  }
+};
+
+// Helper: search_read on a discovered model with fallback names
+// Uses kwargs-based domain (matching the working fetchProductsOdoo pattern)
+const fetchFromDiscoveredModel = async (discoveredKey, fallbackModels, domain, fields, limit, order) => {
+  const headers = await ensureOdooSession();
+  const discovered = await discoverJobCardRelatedModelsOdoo();
+  const modelNames = discovered?.[discoveredKey]
+    ? [discovered[discoveredKey], ...fallbackModels]
+    : fallbackModels;
+  console.log(`[MobileRepair] Fetching ${discoveredKey} from models:`, modelNames);
+  let lastError = null;
+  for (const model of modelNames) {
+    try {
+      const resp = await axios.post(
+        `${ODOO_BASE_URL}/web/dataset/call_kw`,
+        {
+          jsonrpc: '2.0', method: 'call',
+          params: {
+            model, method: 'search_read',
+            args: [],
+            kwargs: { domain, fields, limit, order },
+          },
+        },
+        { headers, timeout: reqTimeout }
+      );
+      if (resp.data.error) { lastError = resp.data.error; console.warn(`[MobileRepair] Model ${model} failed:`, resp.data.error?.data?.message || 'error'); continue; }
+      console.log(`[MobileRepair] Model ${model} succeeded, got ${(resp.data.result || []).length} records`);
+      return resp.data.result || [];
+    } catch (e) { lastError = e; console.warn(`[MobileRepair] Model ${model} exception:`, e.message); continue; }
+  }
+  throw lastError || new Error(`All model names failed for ${discoveredKey}`);
+};
+
+export const fetchDeviceBrandsOdoo = async ({ limit = 100 } = {}) => {
+  try {
+    const result = await fetchFromDiscoveredModel(
+      'brand', ['device.brand', 'mobile.brand', 'mobile.repair.brand', 'mobile.repair.device.brand'],
+      [], ['id', 'name'], limit, 'name asc'
+    );
+    console.log(`[MobileRepair] Brands fetched: ${result.length}`);
+    return result.map(b => ({ id: b.id, name: b.name || '' }));
+  } catch (error) {
+    console.error('[MobileRepair] fetchDeviceBrandsOdoo error:', error?.message || error);
+    return [];
+  }
+};
+
+export const fetchDeviceSeriesOdoo = async ({ brandId, limit = 100 } = {}) => {
+  try {
+    // Try multiple domain field names for brand filter
+    const domains = brandId
+      ? [['brand_id', '=', brandId]]
+      : [];
+    const result = await fetchFromDiscoveredModel(
+      'series', ['device.series', 'mobile.series', 'mobile.repair.series', 'mobile.repair.device.series'],
+      domains, ['id', 'name'], limit, 'name asc'
+    );
+    console.log(`[MobileRepair] Series fetched: ${result.length}`);
+    return result.map(s => ({ id: s.id, name: s.name || '' }));
+  } catch (error) {
+    console.error('[MobileRepair] fetchDeviceSeriesOdoo error:', error?.message || error);
+    // If domain field name is wrong, retry without filter
+    if (brandId) {
+      try {
+        const result = await fetchFromDiscoveredModel(
+          'series', ['device.series', 'mobile.series', 'mobile.repair.series', 'mobile.repair.device.series'],
+          [], ['id', 'name'], limit, 'name asc'
+        );
+        return result.map(s => ({ id: s.id, name: s.name || '' }));
+      } catch { return []; }
+    }
+    return [];
+  }
+};
+
+export const fetchDeviceModelsOdoo = async ({ seriesId, limit = 100 } = {}) => {
+  try {
+    const domains = seriesId
+      ? [['series_id', '=', seriesId]]
+      : [];
+    const result = await fetchFromDiscoveredModel(
+      'model', ['device.model', 'mobile.model', 'mobile.repair.model', 'mobile.repair.device.model'],
+      domains, ['id', 'name'], limit, 'name asc'
+    );
+    console.log(`[MobileRepair] Models fetched: ${result.length}`);
+    return result.map(m => ({ id: m.id, name: m.name || '' }));
+  } catch (error) {
+    console.error('[MobileRepair] fetchDeviceModelsOdoo error:', error?.message || error);
+    // If domain field name is wrong, retry without filter
+    if (seriesId) {
+      try {
+        const result = await fetchFromDiscoveredModel(
+          'model', ['device.model', 'mobile.model', 'mobile.repair.model', 'mobile.repair.device.model'],
+          [], ['id', 'name'], limit, 'name asc'
+        );
+        return result.map(m => ({ id: m.id, name: m.name || '' }));
+      } catch { return []; }
+    }
+    return [];
+  }
+};
+
+export const fetchRepairTeamsOdoo = async ({ limit = 50 } = {}) => {
+  try {
+    const result = await fetchFromDiscoveredModel(
+      'team', ['repair.team', 'mobile.repair.team', 'mobile.repair.repair.team'],
+      [], ['id', 'name'], limit, 'name asc'
+    );
+    console.log(`[MobileRepair] Repair teams fetched: ${result.length}`);
+    return result.map(t => ({ id: t.id, name: t.name || '' }));
+  } catch (error) {
+    console.error('[MobileRepair] fetchRepairTeamsOdoo error:', error?.message || error);
+    return [];
+  }
+};
+
+export const fetchCustomersForRepairOdoo = async ({ searchText = '', limit = 100 } = {}) => {
+  try {
+    const headers = await ensureOdooSession();
+    let domain = [];
+    if (searchText) domain = [['name', 'ilike', searchText]];
+    const resp = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0', method: 'call',
+        params: {
+          model: 'res.partner', method: 'search_read',
+          args: [],
+          kwargs: { domain, fields: ['id', 'name', 'phone', 'email'], limit, order: 'name asc' },
+        },
+      },
+      { headers }
+    );
+    if (resp.data.error) {
+      console.error('[MobileRepair] fetchCustomersForRepairOdoo error:', resp.data.error?.data?.message || resp.data.error);
+      return [];
+    }
+    console.log(`[MobileRepair] Customers fetched: ${(resp.data.result || []).length}`);
+    return (resp.data.result || []).map(p => ({ id: p.id, name: p.name || '', phone: p.phone || '', email: p.email || '' }));
+  } catch (error) {
+    console.error('[MobileRepair] fetchCustomersForRepairOdoo error:', error?.message || error);
+    return [];
+  }
+};
+
+// Job Card Action Methods (stage transitions) — all use moveJobCardToNextStageOdoo
+export const jobCardCreateQuotationOdoo = async (jobCardId) => {
+  return moveJobCardToNextStageOdoo(jobCardId, 'quotation');
+};
+
+export const jobCardStartRepairOdoo = async (jobCardId) => {
+  return moveJobCardToNextStageOdoo(jobCardId, 'repair');
+};
+
+export const jobCardCreateInvoiceOdoo = async (jobCardId) => {
+  // Invoice creation is a special action, try dedicated methods
+  const headers = await ensureOdooSession();
+  for (const method of ['action_create_invoice', 'action_invoice']) {
+    try {
+      await callOdooWithModelFallback(JOB_CARD_MODELS, method, [[jobCardId]], {}, headers);
+      return true;
+    } catch { continue; }
+  }
+  throw new Error('Invoice creation not available');
+};
+
+export const jobCardCancelOdoo = async (jobCardId) => {
+  return moveJobCardToNextStageOdoo(jobCardId, 'cancelled');
+};
+
+export const jobCardMarkCompletedOdoo = async (jobCardId) => {
+  return moveJobCardToNextStageOdoo(jobCardId, 'completed');
+};
+
+// ---- Generate Steps from Diagnosis ----
+export const generateStepsFromDiagnosisOdoo = async (jobCardId) => {
+  try {
+    const headers = await ensureOdooSession();
+
+    // 1. Try Odoo's built-in method first
+    try {
+      const { result } = await callOdooWithModelFallback(
+        JOB_CARD_MODELS, 'action_generate_repair_steps', [[jobCardId]], {}, headers, 60000
+      );
+      console.log('[GenerateSteps] Odoo method succeeded');
+      return result || true;
+    } catch (odooErr) {
+      console.log('[GenerateSteps] Odoo method failed, parsing AI report instead:', odooErr?.data?.message || '');
+    }
+
+    // 2. Fallback: parse AI diagnosis report and create steps manually
+    const { result: jcData } = await callOdooWithModelFallback(
+      JOB_CARD_MODELS, 'read', [[jobCardId]], { fields: ['ai_diagnosis'] }, headers
+    );
+    const html = jcData?.[0]?.ai_diagnosis || '';
+    if (!html) throw new Error('No AI diagnosis report found. Run AI Diagnosis first.');
+
+    // Parse "Repair Plan" section from the HTML
+    const repairPlanMatch = html.match(/Repair Plan[\s\S]*?<ol>([\s\S]*?)<\/ol>/i);
+    if (!repairPlanMatch) throw new Error('No Repair Plan found in diagnosis report. Run AI Diagnosis first.');
+
+    const liItems = repairPlanMatch[1].match(/<li>([\s\S]*?)<\/li>/gi) || [];
+    if (liItems.length === 0) throw new Error('No steps found in Repair Plan.');
+
+    const steps = liItems.map((li, idx) => {
+      const text = li.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      // Extract title: text before first "("
+      const titleMatch = text.match(/^(.+?)\s*\(\d+/);
+      const title = titleMatch ? titleMatch[1].trim() : text.substring(0, 60);
+      // Extract minutes: "(5 min"
+      const minMatch = text.match(/\((\d+)\s*min/i);
+      const minutes = minMatch ? parseInt(minMatch[1]) : 10;
+      // Extract difficulty: "easy/medium/hard/expert"
+      const diffMatch = text.match(/\b(easy|medium|hard|expert)\b/i);
+      const difficulty = diffMatch ? diffMatch[1].toLowerCase() : 'medium';
+      // Instructions: everything after the title/duration part
+      const instrStart = text.indexOf(')');
+      const instruction = instrStart > 0 ? text.substring(instrStart + 1).trim() : '';
+
+      return {
+        job_card_id: jobCardId,
+        sequence: (idx + 1) * 10,
+        name: title,
+        instruction: instruction ? `<p>${instruction}</p>` : '',
+        difficulty,
+        estimated_minutes: minutes,
+        source: 'ai',
+        status: 'pending',
+      };
+    });
+
+    console.log('[GenerateSteps] Parsed', steps.length, 'steps from AI report');
+
+    // 3. Create repair.step records
+    for (const step of steps) {
+      await callOdooWithModelFallback(['repair.step'], 'create', [step], {}, headers);
+    }
+    console.log('[GenerateSteps] Created', steps.length, 'repair steps');
+    return true;
+  } catch (error) {
+    console.error('generateStepsFromDiagnosisOdoo error:', error?.message || error);
+    throw new Error(error?.message || 'Failed to generate steps');
+  }
+};
+
+// ---- Service Lines (one2many on job.card) ----
+export const fetchServiceLinesOdoo = async (jobCardId) => {
+  try {
+    const headers = await ensureOdooSession();
+    const { result } = await callOdooWithModelFallback(
+      ['job.card.service.line'], 'search_read', [],
+      { domain: [['job_card_id', '=', jobCardId]], fields: ['product_id', 'description', 'quantity', 'uom_id', 'unit_price', 'tax_ids', 'subtotal', 'tax_amount', 'sequence'], order: 'sequence asc', limit: 50 }, headers
+    );
+    return (result || []).map(r => ({
+      id: r.id,
+      service: Array.isArray(r.product_id) ? r.product_id[1] : (r.product_id || ''),
+      service_id: Array.isArray(r.product_id) ? r.product_id[0] : r.product_id,
+      description: r.description || '',
+      quantity: r.quantity || 0,
+      uom: Array.isArray(r.uom_id) ? r.uom_id[1] : '',
+      unit_price: r.unit_price || 0,
+      subtotal: r.subtotal || 0,
+      tax_amount: r.tax_amount || 0,
+    }));
+  } catch (error) {
+    console.error('fetchServiceLinesOdoo error:', error?.message || error);
+    return [];
+  }
+};
+
+export const addServiceLineOdoo = async (jobCardId, { productId, description, quantity, unitPrice }) => {
+  try {
+    const headers = await ensureOdooSession();
+    const vals = {
+      job_card_id: jobCardId,
+      product_id: productId || false,
+      description: description || '',
+      quantity: quantity || 1,
+      unit_price: unitPrice || 0,
+    };
+    const { result } = await callOdooWithModelFallback(['job.card.service.line'], 'create', [vals], {}, headers);
+    return result;
+  } catch (error) {
+    console.error('addServiceLineOdoo error:', error?.message || error);
+    throw new Error(error?.data?.message || error?.message || 'Failed to add service line');
+  }
+};
+
+export const deleteServiceLineOdoo = async (lineId) => {
+  try {
+    const headers = await ensureOdooSession();
+    await callOdooWithModelFallback(['job.card.service.line'], 'unlink', [[lineId]], {}, headers);
+    return true;
+  } catch (error) {
+    console.error('deleteServiceLineOdoo error:', error?.message || error);
+    throw new Error(error?.data?.message || error?.message || 'Failed to delete service line');
+  }
+};
+
+// ---- Diagnosis Results (One2many on job.card) ----
+export const fetchDiagnosisResultsOdoo = async (jobCardId) => {
+  try {
+    const headers = await ensureOdooSession();
+    // These are diagnosis_line_ids on the job card — fetch via diagnosis model
+    const { result } = await callOdooWithModelFallback(
+      DIAGNOSIS_MODELS, 'search_read', [],
+      { domain: [['job_card_id', '=', jobCardId]], fields: [], limit: 50, order: 'id asc' }, headers
+    );
+    const records = result || [];
+    console.log('[DiagResults] Fetched:', records.length, 'for job card:', jobCardId);
+    if (records.length > 0) {
+      console.log('[DiagResults] Sample keys:', Object.keys(records[0]).join(', '));
+      // Dump first record raw values so we can see the correct field names
+      const r0 = records[0];
+      console.log('[DiagResults] RAW FIRST RECORD:', JSON.stringify(r0, null, 2));
+    }
+    return records.map(r => ({
+      id: r.id,
+      test_name: r.test_name || r.name || '',
+      category: Array.isArray(r.category_id) ? r.category_id[1] : (r.category || ''),
+      symptom_tested: Array.isArray(r.symptom_id) ? r.symptom_id[1] : (r.symptom_tested || ''),
+      result: r.result || r.test_result || 'not_tested',
+      ai_confidence: r.ai_confidence || r.confidence || r.confidence_score || r.ai_confidence_score || 0,
+      root_cause: Array.isArray(r.root_cause_id) ? r.root_cause_id[1] : (r.root_cause || ''),
+    }));
+  } catch (error) {
+    console.error('fetchDiagnosisResultsOdoo error:', error?.message || error);
+    return [];
+  }
+};
+
+// Update diagnosis result (pass / fail / not_tested)
+export const updateDiagnosisResultOdoo = async (diagId, result) => {
+  try {
+    const headers = await ensureOdooSession();
+    await callOdooWithModelFallback(
+      DIAGNOSIS_MODELS, 'write', [[diagId], { result }], {}, headers
+    );
+    return true;
+  } catch (error) {
+    console.error('updateDiagnosisResultOdoo error:', error?.message || error);
+    throw error;
+  }
+};
+
+// Delete a diagnosis record
+export const deleteDiagnosisOdoo = async (diagId) => {
+  try {
+    const headers = await ensureOdooSession();
+    await callOdooWithModelFallback(
+      DIAGNOSIS_MODELS, 'unlink', [[diagId]], {}, headers
+    );
+    return true;
+  } catch (error) {
+    console.error('deleteDiagnosisOdoo error:', error?.message || error);
+    throw error;
+  }
+};
+
+// ---- AI Suggested Spare Parts ----
+const SUGGESTED_PARTS_MODELS = ['ai.suggested.part', 'job.card.suggested.part', 'repair.suggested.part', 'ai.spare.part.suggestion'];
+
+export const fetchAISuggestedPartsOdoo = async (jobCardId) => {
+  try {
+    const headers = await ensureOdooSession();
+    const { result } = await callOdooWithModelFallback(
+      SUGGESTED_PARTS_MODELS, 'search_read', [],
+      { domain: [['job_card_id', '=', jobCardId]], fields: [], limit: 50, order: 'id asc' }, headers
+    );
+    const records = result || [];
+    console.log('[SuggestedParts] Fetched:', records.length);
+    if (records.length > 0) console.log('[SuggestedParts] Sample keys:', Object.keys(records[0]).join(', '));
+    return records.map(r => ({
+      id: r.id,
+      part_name: r.ai_part_name || r.name || r.part_name || '',
+      quantity: r.quantity || r.qty || 1,
+      estimated_cost: r.estimated_cost || r.cost || 0,
+      matched_product: Array.isArray(r.matched_product_id) ? r.matched_product_id[1] : (r.matched_product || ''),
+      status: r.status || r.state || '',
+      in_stock: r.in_stock || false,
+      stock_status: r.stock_status || '',
+    }));
+  } catch (error) {
+    console.error('fetchAISuggestedPartsOdoo error:', error?.message || error);
+    return [];
+  }
+};
+
+// ---- Diagnosis & Repair Steps Counts for Job Card ----
+export const fetchJobCardCountsOdoo = async (jobCardId) => {
+  try {
+    const headers = await ensureOdooSession();
+    let diagCount = 0;
+    let stepsCount = 0;
+    try {
+      const { result: d } = await callOdooWithModelFallback(
+        DIAGNOSIS_MODELS, 'search_count', [], { domain: [['job_card_id', '=', jobCardId]] }, headers
+      );
+      diagCount = d || 0;
+    } catch (e) { /* model may not exist */ }
+    try {
+      const { result: s } = await callOdooWithModelFallback(
+        REPAIR_STEP_MODELS, 'search_count', [], { domain: [['job_card_id', '=', jobCardId]] }, headers
+      );
+      stepsCount = s || 0;
+    } catch (e) { /* model may not exist */ }
+    return { diagnosisCount: diagCount, repairStepsCount: stepsCount };
+  } catch (error) {
+    return { diagnosisCount: 0, repairStepsCount: 0 };
+  }
+};
+
+// AI Diagnosis
+export const fetchJobCardSymptomsOdoo = async () => {
+  try {
+    const headers = await ensureOdooSession();
+    const { result } = await callOdooWithModelFallback(
+      ['repair.symptom', 'mobile.repair.symptom', 'job.card.symptom'], 'search_read', [],
+      { domain: [], fields: ['id', 'name'], limit: 100, order: 'name asc' }, headers
+    );
+    return (result || []).map(s => ({ id: s.id, name: s.name || '' }));
+  } catch (error) { return []; }
+};
+
+export const runAIDiagnosisOdoo = async (jobCardId, options = {}) => {
+  try {
+    const headers = await ensureOdooSession();
+    const {
+      reportedProblem = '',
+      symptomIds = [],
+      searchForums = true,
+      useAI = true,
+      useKnowledgeBase = true,
+    } = options;
+
+    // Step 1: Create repair.diagnosis.wizard record
+    const wizardVals = {
+      job_card_id: jobCardId,
+      reported_problem: reportedProblem || '-',
+      search_forums: searchForums,
+      use_ai: useAI,
+      use_knowledge_base: useKnowledgeBase,
+    };
+    if (symptomIds.length > 0) {
+      wizardVals.symptom_ids = [[6, 0, symptomIds]];
+    }
+    console.log('[AIDiagnosis] Creating wizard with:', JSON.stringify(wizardVals));
+    const { result: wizardId } = await callOdooWithModelFallback(['repair.diagnosis.wizard'], 'create', [wizardVals], {}, headers);
+    console.log('[AIDiagnosis] Wizard created, ID:', wizardId);
+
+    // Step 2: Call action_run_diagnosis on the wizard
+    console.log('[AIDiagnosis] Running action_run_diagnosis...');
+    await callOdooWithModelFallback(['repair.diagnosis.wizard'], 'action_run_diagnosis', [[wizardId]], {}, headers, 120000);
+
+    // Step 3: Read back result_text from the wizard
+    const { result: wizData } = await callOdooWithModelFallback(['repair.diagnosis.wizard'], 'read', [[wizardId], ['result_text', 'state']], {}, headers);
+    const resultHtml = wizData?.[0]?.result_text || '';
+    console.log('[AIDiagnosis] Wizard state:', wizData?.[0]?.state, '| result_text length:', resultHtml.length);
+
+    // Step 4: Auto-generate repair steps from the diagnosis
+    try {
+      await callOdooWithModelFallback(JOB_CARD_MODELS, 'action_generate_repair_steps', [[jobCardId]], {}, headers, 60000);
+      console.log('[AIDiagnosis] Repair steps generated');
+    } catch (e) {
+      console.log('[AIDiagnosis] Generate steps skipped:', e?.data?.message || e?.message || '');
+    }
+
+    if (resultHtml) {
+      return stripOdooHtml(resultHtml);
+    }
+
+    // Fallback: read ai_diagnosis from the job card
+    const { result: jcData } = await callOdooWithModelFallback(
+      JOB_CARD_MODELS, 'read', [[jobCardId]], { fields: ['ai_diagnosis'] }, headers
+    );
+    const report = jcData?.[0]?.ai_diagnosis || '';
+    return stripOdooHtml(report) || 'AI Diagnosis completed but no report text was returned.';
+  } catch (error) {
+    console.error('[AIDiagnosis] Error:', error?.data?.message || error?.message || error);
+    throw new Error(error?.data?.message || error?.message || 'AI Diagnosis failed');
+  }
+};
+
+// ---- Vinafix Forum Search ----
+const VINAFIX_BASE = 'https://vinafix.com';
+const VINAFIX_USER = 'SHINIL';
+const VINAFIX_PASS = '@BIOS@';
+const VINAFIX_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+
+let _vinafixCookies = null;
+let _vinafixLoginAttempt = 0;
+
+const _extractCookies = (resp) => {
+  // React Native may return set-cookie in different formats
+  const raw = resp.headers['set-cookie'] || resp.headers['Set-Cookie'] || [];
+  const arr = Array.isArray(raw) ? raw : [raw];
+  return arr.filter(Boolean).map(c => c.split(';')[0]);
+};
+
+const _mergeCookies = (existing, newOnes) => {
+  const map = {};
+  [...existing, ...newOnes].forEach(c => {
+    const eq = c.indexOf('=');
+    if (eq > 0) map[c.substring(0, eq).trim()] = c;
+  });
+  return Object.values(map).join('; ');
+};
+
+const _vinafixLogin = async () => {
+  _vinafixLoginAttempt++;
+  console.log(`[Vinafix] Login attempt #${_vinafixLoginAttempt}...`);
+  try {
+    // 1. GET login page → CSRF token + cookies
+    const loginPage = await axios.get(`${VINAFIX_BASE}/login/`, {
+      timeout: 15000,
+      headers: { 'User-Agent': VINAFIX_UA, 'Accept': 'text/html' },
+    });
+
+    const pageHtml = typeof loginPage.data === 'string' ? loginPage.data : '';
+    console.log('[Vinafix] Login page size:', pageHtml.length);
+
+    // Try multiple CSRF token patterns
+    let xfToken = '';
+    const patterns = [
+      /name="_xfToken"\s+value="([^"]+)"/,
+      /data-csrf="([^"]+)"/,
+      /"csrf"\s*:\s*"([^"]+)"/,
+      /_xfToken['"]\s*(?:value|:)\s*['"]\s*([^'"]+)/,
+    ];
+    for (const p of patterns) {
+      const m = pageHtml.match(p);
+      if (m) { xfToken = m[1]; break; }
+    }
+    console.log('[Vinafix] CSRF token:', xfToken ? `${xfToken.substring(0, 20)}...` : 'NOT FOUND');
+
+    let cookieParts = _extractCookies(loginPage);
+    console.log('[Vinafix] Login page cookies:', cookieParts.length, cookieParts.map(c => c.split('=')[0]).join(', '));
+
+    // 2. POST login
+    const formData = `login=${encodeURIComponent(VINAFIX_USER)}&password=${encodeURIComponent(VINAFIX_PASS)}&_xfToken=${encodeURIComponent(xfToken)}&remember=1&_xfRedirect=${encodeURIComponent('/')}`;
+    console.log('[Vinafix] Posting login...');
+
+    const loginResp = await axios.post(`${VINAFIX_BASE}/login/login`, formData, {
+      timeout: 15000,
+      maxRedirects: 0,
+      validateStatus: (s) => s >= 200 && s < 400,
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Cookie': cookieParts.join('; '),
+        'User-Agent': VINAFIX_UA,
+        'Referer': `${VINAFIX_BASE}/login/`,
+        'Accept': 'text/html,application/xhtml+xml',
+      },
+    });
+
+    console.log('[Vinafix] Login response status:', loginResp.status);
+    const newCookies = _extractCookies(loginResp);
+    console.log('[Vinafix] Login response cookies:', newCookies.length, newCookies.map(c => c.split('=')[0]).join(', '));
+
+    const allCookies = _mergeCookies(cookieParts, newCookies);
+    _vinafixCookies = allCookies;
+
+    // Check if login succeeded (xf_user cookie should be present)
+    const hasUserCookie = allCookies.includes('xf_user');
+    console.log('[Vinafix] Login', hasUserCookie ? 'SUCCESSFUL (xf_user cookie found)' : 'may have failed (no xf_user cookie)');
+
+    // If login resp is HTML, check for error messages
+    if (typeof loginResp.data === 'string' && loginResp.data.includes('Incorrect password')) {
+      throw new Error('Incorrect username or password');
+    }
+
+    return allCookies;
+  } catch (err) {
+    console.error('[Vinafix] Login failed:', err?.message, 'Status:', err?.response?.status);
+    _vinafixCookies = null;
+    throw new Error('Vinafix login failed: ' + (err?.message || 'Unknown error'));
+  }
+};
+
+export const searchVinafixForums = async (query) => {
+  try {
+    if (!query) return [];
+    console.log('[Vinafix] Searching for:', query);
+
+    // Login if no session
+    if (!_vinafixCookies) await _vinafixLogin();
+
+    // 1. GET search page for CSRF token
+    console.log('[Vinafix] Fetching search page...');
+    const tokenPage = await axios.get(`${VINAFIX_BASE}/search/`, {
+      timeout: 10000,
+      headers: { 'Cookie': _vinafixCookies, 'User-Agent': VINAFIX_UA, 'Accept': 'text/html' },
+    });
+
+    const tokenHtml = typeof tokenPage.data === 'string' ? tokenPage.data : '';
+    // Merge any new cookies
+    const tokenCookies = _extractCookies(tokenPage);
+    if (tokenCookies.length > 0) {
+      _vinafixCookies = _mergeCookies(_vinafixCookies.split('; '), tokenCookies);
+    }
+
+    let xfToken = '';
+    const tokenMatch = tokenHtml.match(/name="_xfToken"\s+value="([^"]+)"/) ||
+                        tokenHtml.match(/"csrf"\s*:\s*"([^"]+)"/) ||
+                        tokenHtml.match(/data-csrf="([^"]+)"/);
+    if (tokenMatch) xfToken = tokenMatch[1];
+    console.log('[Vinafix] Search page token:', xfToken ? 'found' : 'NOT FOUND');
+
+    // Check if we're logged in
+    if (tokenHtml.includes('>Log in<') && !tokenHtml.includes(VINAFIX_USER)) {
+      console.log('[Vinafix] Not logged in, re-authenticating...');
+      _vinafixCookies = null;
+      if (_vinafixLoginAttempt < 3) {
+        await _vinafixLogin();
+        return searchVinafixForums(query);
+      }
+      throw new Error('Login failed after retries');
+    }
+
+    // 2. POST search
+    console.log('[Vinafix] Posting search...');
+    const searchForm = `keywords=${encodeURIComponent(query)}&type=post&order=relevance&_xfToken=${encodeURIComponent(xfToken)}`;
+    const searchResp = await axios.post(`${VINAFIX_BASE}/search/search`, searchForm, {
+      timeout: 20000,
+      maxRedirects: 5,
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Cookie': _vinafixCookies,
+        'User-Agent': VINAFIX_UA,
+        'Referer': `${VINAFIX_BASE}/search/`,
+        'Accept': 'text/html,application/xhtml+xml',
+      },
+    });
+
+    const html = typeof searchResp.data === 'string' ? searchResp.data : '';
+    console.log('[Vinafix] Search response status:', searchResp.status, 'size:', html.length);
+    console.log('[Vinafix] Response URL:', searchResp.request?.responseURL || searchResp.config?.url || 'unknown');
+
+    // Log a sample of the HTML to understand structure
+    const sampleIdx = html.indexOf('contentRow');
+    if (sampleIdx > -1) {
+      console.log('[Vinafix] Found contentRow at index', sampleIdx);
+      console.log('[Vinafix] HTML sample:', html.substring(sampleIdx, sampleIdx + 500));
+    } else {
+      // Try other XenForo patterns
+      const altPatterns = ['search-result', 'listPlain', 'block-body', 'js-searchResult', 'data-content-type'];
+      for (const pat of altPatterns) {
+        const idx = html.indexOf(pat);
+        if (idx > -1) {
+          console.log(`[Vinafix] Found "${pat}" at index ${idx}`);
+          console.log('[Vinafix] HTML sample:', html.substring(Math.max(0, idx - 100), idx + 400));
+          break;
+        }
+      }
+      if (!altPatterns.some(p => html.includes(p))) {
+        // Log first 1000 chars to see what we actually got
+        console.log('[Vinafix] No results patterns found. First 1000 chars:', html.substring(0, 1000));
+      }
+    }
+
+    // 3. Parse search results — try multiple XenForo HTML patterns
+    const results = [];
+
+    // Pattern 1: contentRow-title with thread links
+    if (html.includes('contentRow')) {
+      const blocks = html.split(/contentRow-title/g);
+      for (let i = 1; i < blocks.length && results.length < 10; i++) {
+        const block = blocks[i];
+        const linkMatch = block.match(/href="([^"]+)"[^>]*>([^<]+)/);
+        const snippetMatch = block.match(/contentRow-snippet[^>]*>([\s\S]*?)<\/div/);
+        if (linkMatch) {
+          const rawUrl = linkMatch[1];
+          const url = rawUrl.startsWith('http') ? rawUrl : `${VINAFIX_BASE}${rawUrl.startsWith('/') ? '' : '/'}${rawUrl}`;
+          const title = linkMatch[2].replace(/&#(\d+);/g, (_, n) => String.fromCharCode(n)).replace(/&amp;/g, '&').trim();
+          const snippet = snippetMatch ? snippetMatch[1].replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim() : '';
+          if (title.length > 2) results.push({ title, url, snippet });
+        }
+      }
+    }
+
+    // Pattern 2: XenForo 2.x search results with data-content-type
+    if (results.length === 0 && html.includes('data-content-type')) {
+      const blocks = html.split(/data-content-type/g);
+      for (let i = 1; i < blocks.length && results.length < 10; i++) {
+        const block = blocks[i];
+        const linkMatch = block.match(/href="([^"]+)"[^>]*class="[^"]*"[^>]*>([^<]+)/);
+        if (linkMatch) {
+          const rawUrl = linkMatch[1];
+          const url = rawUrl.startsWith('http') ? rawUrl : `${VINAFIX_BASE}${rawUrl.startsWith('/') ? '' : '/'}${rawUrl}`;
+          const title = linkMatch[2].replace(/&#\d+;/g, '').replace(/&amp;/g, '&').trim();
+          if (title.length > 2) results.push({ title, url, snippet: '' });
+        }
+      }
+    }
+
+    // Pattern 3: generic link extraction from search results area
+    if (results.length === 0) {
+      const threadLinks = html.match(/href="(\/threads\/[^"]+)"[^>]*>([^<]{3,})/g) || [];
+      const seen = new Set();
+      for (const m of threadLinks) {
+        if (results.length >= 10) break;
+        const parts = m.match(/href="([^"]+)"[^>]*>([^<]+)/);
+        if (parts && !seen.has(parts[1])) {
+          seen.add(parts[1]);
+          const url = `${VINAFIX_BASE}${parts[1]}`;
+          const title = parts[2].replace(/&#\d+;/g, '').replace(/&amp;/g, '&').trim();
+          if (title.length > 2) results.push({ title, url, snippet: '' });
+        }
+      }
+    }
+
+    console.log('[Vinafix] Parsed results:', results.length);
+    _vinafixLoginAttempt = 0; // reset on success
+    return results;
+  } catch (err) {
+    console.error('[Vinafix] Search error:', err?.message);
+    _vinafixCookies = null;
+    throw new Error('Forum search failed: ' + (err?.message || 'Unknown error'));
+  }
+};
+
+// ---- AI Estimate / Generate Estimate Wizard ----
+
+// Open the estimate wizard for a job card — discovers wizard model, gets defaults
+export const openEstimateWizardOdoo = async (jobCardId) => {
+  const headers = await ensureOdooSession();
+
+  // Step 1: Call action method on job.card to get the wizard action dict
+  const actionMethods = ['action_generate_estimate', 'action_ai_estimate', 'action_estimate', 'generate_estimate'];
+  let wizardAction = null;
+
+  for (const method of actionMethods) {
+    try {
+      const { result } = await callOdooWithModelFallback(
+        JOB_CARD_MODELS, method, [[jobCardId]], {}, headers
+      );
+      if (result && typeof result === 'object' && result.res_model) {
+        wizardAction = result;
+        console.log('[MobileRepair] Estimate wizard opened via ' + method + ', model=' + result.res_model);
+        break;
+      }
+    } catch { continue; }
+  }
+
+  if (!wizardAction) throw new Error('Estimate wizard not available');
+
+  const wizardModel = wizardAction.res_model;
+  const context = wizardAction.context || {};
+
+  // Step 2: Get default values from the wizard model
+  let defaults = {};
+  try {
+    const defaultFields = [
+      'job_card_id', 'estimated_hours', 'labor_rate', 'labor_cost',
+      'parts_cost', 'total_estimated_cost', 'notes', 'part_line_ids',
+    ];
+    const resp = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      { jsonrpc: '2.0', method: 'call', params: {
+        model: wizardModel, method: 'default_get',
+        args: [defaultFields],
+        kwargs: { context },
+      }},
+      { headers, timeout: reqTimeout }
+    );
+    if (!resp.data?.error && resp.data?.result) {
+      defaults = resp.data.result;
+    }
+  } catch (e) {
+    console.log('[MobileRepair] default_get failed:', e?.message);
+  }
+
+  // Step 3: Also try fields_get to discover field names
+  let fieldInfo = {};
+  try {
+    const resp = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      { jsonrpc: '2.0', method: 'call', params: {
+        model: wizardModel, method: 'fields_get',
+        args: [],
+        kwargs: { attributes: ['type', 'string', 'relation'] },
+      }},
+      { headers, timeout: reqTimeout }
+    );
+    if (!resp.data?.error && resp.data?.result) {
+      fieldInfo = resp.data.result;
+    }
+  } catch {}
+
+  return { wizardModel, context, defaults, fieldInfo };
+};
+
+// Apply estimate — creates wizard record with data and calls apply action
+export const applyEstimateOdoo = async (wizardModel, wizardData, context, createQuotation = false) => {
+  const headers = await ensureOdooSession();
+
+  // Create wizard record
+  const createResp = await axios.post(
+    `${ODOO_BASE_URL}/web/dataset/call_kw`,
+    { jsonrpc: '2.0', method: 'call', params: {
+      model: wizardModel, method: 'create',
+      args: [[wizardData]],
+      kwargs: { context },
+    }},
+    { headers, timeout: reqTimeout }
+  );
+
+  if (createResp.data?.error) {
+    throw new Error(createResp.data.error?.data?.message || 'Failed to create estimate');
+  }
+  const wizardId = Array.isArray(createResp.data?.result) ? createResp.data.result[0] : createResp.data?.result;
+
+  // Call the appropriate action
+  const applyMethods = createQuotation
+    ? ['action_apply_and_create_quotation', 'action_apply_create_quotation', 'apply_and_create_quotation']
+    : ['action_apply_estimate', 'action_apply', 'apply_estimate'];
+
+  for (const method of applyMethods) {
+    try {
+      const resp = await axios.post(
+        `${ODOO_BASE_URL}/web/dataset/call_kw`,
+        { jsonrpc: '2.0', method: 'call', params: {
+          model: wizardModel, method,
+          args: [[wizardId]],
+          kwargs: {},
+        }},
+        { headers, timeout: reqTimeout }
+      );
+      if (!resp.data?.error) {
+        console.log('[MobileRepair] Estimate applied via ' + method);
+        return resp.data?.result;
+      }
+    } catch { continue; }
+  }
+
+  throw new Error('Failed to apply estimate');
+};
+
+// ============================================================
+// ======  CUSTOMER VISIT & VISIT PLAN — Odoo Functions  ======
+// ============================================================
+
+const VISIT_MODELS = ['customer.visit'];
+const VISIT_PLAN_MODELS = ['visit.plan'];
+const VISIT_PURPOSE_MODELS = ['visit.purpose'];
+
+// ---- Visit Purposes (dropdown) ----
+export const fetchVisitPurposesOdoo = async () => {
+  try {
+    const headers = await ensureOdooSession();
+    const { result } = await callOdooWithModelFallback(
+      VISIT_PURPOSE_MODELS, 'search_read', [],
+      { domain: [['active', '=', true]], fields: ['id', 'name'], order: 'name' }, headers
+    );
+    return (result || []).map(p => ({ id: p.id, name: p.name }));
+  } catch (err) {
+    console.error('fetchVisitPurposesOdoo error:', err?.message || err);
+    return [];
+  }
+};
+
+// ---- Employees (hr.employee) for dropdown ----
+export const fetchEmployeesOdoo = async (searchText = '') => {
+  try {
+    const headers = await ensureOdooSession();
+    let domain = [];
+    if (searchText) {
+      domain = [['name', 'ilike', searchText]];
+    }
+    const { result } = await callOdooWithModelFallback(
+      ['hr.employee'], 'search_read', [],
+      { domain, fields: ['id', 'name', 'department_id', 'parent_id'], limit: 50, order: 'name' }, headers
+    );
+    return (result || []).map(e => ({
+      id: e.id,
+      name: e.name,
+      department: Array.isArray(e.department_id) ? e.department_id[1] : '',
+      manager_id: Array.isArray(e.parent_id) ? e.parent_id[0] : null,
+      manager_name: Array.isArray(e.parent_id) ? e.parent_id[1] : '',
+    }));
+  } catch (err) {
+    console.error('fetchEmployeesOdoo error:', err?.message || err);
+    return [];
+  }
+};
+
+// ---- Customer Visits ----
+export const fetchCustomerVisitsOdoo = async ({ offset = 0, limit = 30, fromDate, toDate, customerId, employeeId } = {}) => {
+  try {
+    const headers = await ensureOdooSession();
+    let domain = [];
+    if (fromDate) domain.push(['date_time', '>=', `${fromDate} 00:00:00`]);
+    if (toDate) domain.push(['date_time', '<=', `${toDate} 23:59:59`]);
+    if (customerId) domain.push(['partner_id', '=', customerId]);
+    if (employeeId) domain.push(['employee_id', '=', employeeId]);
+
+    const { result } = await callOdooWithModelFallback(
+      VISIT_MODELS, 'search_read', [],
+      {
+        domain,
+        fields: ['id', 'name', 'partner_id', 'employee_id', 'date_time', 'purpose_id',
+          'visit_duration', 'remarks', 'latitude', 'longitude', 'location_name',
+          'visit_plan_id', 'state'],
+        offset, limit, order: 'date_time desc'
+      }, headers
+    );
+    return (result || []).map(v => ({
+      id: v.id,
+      name: v.name,
+      customer: Array.isArray(v.partner_id) ? { id: v.partner_id[0], name: v.partner_id[1] } : null,
+      employee: Array.isArray(v.employee_id) ? { id: v.employee_id[0], name: v.employee_id[1] } : null,
+      date_time: v.date_time,
+      purpose: Array.isArray(v.purpose_id) ? { id: v.purpose_id[0], name: v.purpose_id[1] } : null,
+      visit_duration: v.visit_duration,
+      remarks: v.remarks,
+      latitude: v.latitude,
+      longitude: v.longitude,
+      location_name: v.location_name,
+      visit_plan_id: Array.isArray(v.visit_plan_id) ? v.visit_plan_id[0] : null,
+      state: v.state,
+    }));
+  } catch (err) {
+    console.error('fetchCustomerVisitsOdoo error:', err?.message || err);
+    return [];
+  }
+};
+
+export const fetchCustomerVisitDetailsOdoo = async (visitId) => {
+  try {
+    const headers = await ensureOdooSession();
+    const { result } = await callOdooWithModelFallback(
+      VISIT_MODELS, 'read', [[visitId]],
+      { fields: ['id', 'name', 'partner_id', 'employee_id', 'date_time', 'purpose_id',
+        'visit_duration', 'remarks', 'latitude', 'longitude', 'location_name',
+        'visit_plan_id', 'state'] }, headers
+    );
+    const v = result?.[0];
+    if (!v) return null;
+    return {
+      id: v.id,
+      name: v.name,
+      customer: Array.isArray(v.partner_id) ? { id: v.partner_id[0], name: v.partner_id[1] } : null,
+      employee: Array.isArray(v.employee_id) ? { id: v.employee_id[0], name: v.employee_id[1] } : null,
+      date_time: v.date_time,
+      purpose: Array.isArray(v.purpose_id) ? { id: v.purpose_id[0], name: v.purpose_id[1] } : null,
+      visit_duration: v.visit_duration,
+      remarks: v.remarks,
+      latitude: v.latitude,
+      longitude: v.longitude,
+      location_name: v.location_name,
+      visit_plan_id: Array.isArray(v.visit_plan_id) ? v.visit_plan_id[0] : null,
+      state: v.state,
+    };
+  } catch (err) {
+    console.error('fetchCustomerVisitDetailsOdoo error:', err?.message || err);
+    return null;
+  }
+};
+
+export const createCustomerVisitOdoo = async (data) => {
+  try {
+    const headers = await ensureOdooSession();
+    const vals = {
+      partner_id: data.customerId,
+      employee_id: data.employeeId,
+      date_time: data.dateTime,
+      purpose_id: data.purposeId || false,
+      visit_duration: data.visitDuration || false,
+      remarks: data.remarks || '',
+      latitude: data.latitude || 0,
+      longitude: data.longitude || 0,
+      location_name: data.locationName || '',
+      visit_plan_id: data.visitPlanId || false,
+    };
+    if (data.images && data.images.length > 0) {
+      vals.image_ids = data.images.map((img, index) => [0, 0, {
+        image: img.base64,
+        image_filename: img.filename || `visit_image_${index + 1}.jpg`,
+      }]);
+    }
+    if (data.voiceBase64) {
+      vals.voice_note = data.voiceBase64;
+      vals.voice_note_filename = data.voiceFilename || 'voice_note.m4a';
+    }
+    const { result } = await callOdooWithModelFallback(
+      VISIT_MODELS, 'create', [[vals]], {}, headers
+    );
+    return result;
+  } catch (err) {
+    console.error('createCustomerVisitOdoo error:', err?.message || err);
+    throw err;
+  }
+};
+
+export const updateCustomerVisitOdoo = async (visitId, data) => {
+  try {
+    const headers = await ensureOdooSession();
+    const vals = {};
+    if (data.customerId !== undefined) vals.partner_id = data.customerId;
+    if (data.employeeId !== undefined) vals.employee_id = data.employeeId;
+    if (data.dateTime !== undefined) vals.date_time = data.dateTime;
+    if (data.purposeId !== undefined) vals.purpose_id = data.purposeId || false;
+    if (data.visitDuration !== undefined) vals.visit_duration = data.visitDuration || false;
+    if (data.remarks !== undefined) vals.remarks = data.remarks;
+    if (data.latitude !== undefined) vals.latitude = data.latitude;
+    if (data.longitude !== undefined) vals.longitude = data.longitude;
+    if (data.locationName !== undefined) vals.location_name = data.locationName;
+    if (data.contactPerson !== undefined) vals.contact_person = data.contactPerson;
+    if (data.contactNumber !== undefined) vals.contact_number = data.contactNumber;
+    if (data.timeIn !== undefined) vals.time_in = data.timeIn || false;
+    if (data.timeOut !== undefined) vals.time_out = data.timeOut || false;
+    if (data.state !== undefined) vals.state = data.state;
+
+    const { result } = await callOdooWithModelFallback(
+      VISIT_MODELS, 'write', [[visitId], vals], {}, headers
+    );
+    return result;
+  } catch (err) {
+    console.error('updateCustomerVisitOdoo error:', err?.message || err);
+    throw err;
+  }
+};
+
+// ---- Visit Plans ----
+export const fetchVisitPlansOdoo = async ({ offset = 0, limit = 30, date, employeeId, approvalStatus } = {}) => {
+  try {
+    const headers = await ensureOdooSession();
+    let domain = [];
+    if (date) {
+      domain.push(['visit_date', '>=', `${date} 00:00:00`]);
+      domain.push(['visit_date', '<=', `${date} 23:59:59`]);
+    }
+    if (employeeId) domain.push(['employee_id', '=', employeeId]);
+    if (approvalStatus) domain.push(['approval_status', '=', approvalStatus]);
+
+    const { result } = await callOdooWithModelFallback(
+      VISIT_PLAN_MODELS, 'search_read', [],
+      {
+        domain,
+        fields: ['id', 'name', 'partner_id', 'employee_id', 'created_by_id', 'manager_id',
+          'visit_date', 'purpose_id', 'remarks', 'approval_status', 'visit_status'],
+        offset, limit, order: 'visit_date desc'
+      }, headers
+    );
+    return (result || []).map(p => ({
+      id: p.id,
+      name: p.name,
+      customer: Array.isArray(p.partner_id) ? { id: p.partner_id[0], name: p.partner_id[1] } : null,
+      employee: Array.isArray(p.employee_id) ? { id: p.employee_id[0], name: p.employee_id[1] } : null,
+      created_by: Array.isArray(p.created_by_id) ? { id: p.created_by_id[0], name: p.created_by_id[1] } : null,
+      manager: Array.isArray(p.manager_id) ? { id: p.manager_id[0], name: p.manager_id[1] } : null,
+      visit_date: p.visit_date,
+      purpose: Array.isArray(p.purpose_id) ? { id: p.purpose_id[0], name: p.purpose_id[1] } : null,
+      remarks: p.remarks,
+      approval_status: p.approval_status,
+      visit_status: p.visit_status,
+    }));
+  } catch (err) {
+    console.error('fetchVisitPlansOdoo error:', err?.message || err);
+    return [];
+  }
+};
+
+export const fetchVisitPlanDetailsOdoo = async (planId) => {
+  try {
+    const headers = await ensureOdooSession();
+    const { result } = await callOdooWithModelFallback(
+      VISIT_PLAN_MODELS, 'read', [[planId]],
+      { fields: ['id', 'name', 'partner_id', 'employee_id', 'created_by_id', 'manager_id',
+        'visit_date', 'purpose_id', 'remarks', 'approval_status', 'visit_status'] }, headers
+    );
+    const p = result?.[0];
+    if (!p) return null;
+    return {
+      id: p.id,
+      name: p.name,
+      customer: Array.isArray(p.partner_id) ? { id: p.partner_id[0], name: p.partner_id[1] } : null,
+      employee: Array.isArray(p.employee_id) ? { id: p.employee_id[0], name: p.employee_id[1] } : null,
+      created_by: Array.isArray(p.created_by_id) ? { id: p.created_by_id[0], name: p.created_by_id[1] } : null,
+      manager: Array.isArray(p.manager_id) ? { id: p.manager_id[0], name: p.manager_id[1] } : null,
+      visit_date: p.visit_date,
+      purpose: Array.isArray(p.purpose_id) ? { id: p.purpose_id[0], name: p.purpose_id[1] } : null,
+      remarks: p.remarks,
+      approval_status: p.approval_status,
+      visit_status: p.visit_status,
+    };
+  } catch (err) {
+    console.error('fetchVisitPlanDetailsOdoo error:', err?.message || err);
+    return null;
+  }
+};
+
+export const createVisitPlanOdoo = async (data) => {
+  try {
+    const headers = await ensureOdooSession();
+    const vals = {
+      partner_id: data.customerId,
+      employee_id: data.employeeId,
+      created_by_id: data.createdById || false,
+      manager_id: data.managerId || false,
+      visit_date: data.visitDate,
+      purpose_id: data.purposeId || false,
+      remarks: data.remarks || '',
+    };
+    const { result } = await callOdooWithModelFallback(
+      VISIT_PLAN_MODELS, 'create', [[vals]], {}, headers
+    );
+    return result;
+  } catch (err) {
+    console.error('createVisitPlanOdoo error:', err?.message || err);
+    throw err;
+  }
+};
+
+export const updateVisitPlanOdoo = async (planId, data) => {
+  try {
+    const headers = await ensureOdooSession();
+    const vals = {};
+    if (data.customerId !== undefined) vals.partner_id = data.customerId;
+    if (data.employeeId !== undefined) vals.employee_id = data.employeeId;
+    if (data.visitDate !== undefined) vals.visit_date = data.visitDate;
+    if (data.purposeId !== undefined) vals.purpose_id = data.purposeId || false;
+    if (data.remarks !== undefined) vals.remarks = data.remarks;
+    if (data.approvalStatus !== undefined) vals.approval_status = data.approvalStatus;
+    if (data.visitStatus !== undefined) vals.visit_status = data.visitStatus;
+
+    const { result } = await callOdooWithModelFallback(
+      VISIT_PLAN_MODELS, 'write', [[planId], vals], {}, headers
+    );
+    return result;
+  } catch (err) {
+    console.error('updateVisitPlanOdoo error:', err?.message || err);
+    throw err;
+  }
+};
+
+export const sendVisitPlansForApprovalOdoo = async (planIds) => {
+  try {
+    const headers = await ensureOdooSession();
+    const { result } = await callOdooWithModelFallback(
+      VISIT_PLAN_MODELS, 'write', [planIds, { approval_status: 'pending' }], {}, headers
+    );
+    return result;
+  } catch (err) {
+    console.error('sendVisitPlansForApprovalOdoo error:', err?.message || err);
+    throw err;
+  }
+};
+
+export const approveVisitPlanOdoo = async (planId) => {
+  try {
+    const headers = await ensureOdooSession();
+    const { result } = await callOdooWithModelFallback(
+      VISIT_PLAN_MODELS, 'write', [[planId], { approval_status: 'approved' }], {}, headers
+    );
+    return result;
+  } catch (err) {
+    console.error('approveVisitPlanOdoo error:', err?.message || err);
+    throw err;
+  }
+};
+
+export const rejectVisitPlanOdoo = async (planId) => {
+  try {
+    const headers = await ensureOdooSession();
+    const { result } = await callOdooWithModelFallback(
+      VISIT_PLAN_MODELS, 'write', [[planId], { approval_status: 'rejected' }], {}, headers
+    );
+    return result;
+  } catch (err) {
+    console.error('rejectVisitPlanOdoo error:', err?.message || err);
+    throw err;
   }
 };

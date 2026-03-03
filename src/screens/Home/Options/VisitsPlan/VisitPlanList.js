@@ -8,14 +8,14 @@ const VisitPlanList = ({ item, onPress }) => {
   return (
     <TouchableOpacity activeOpacity={0.8} onPress={onPress} style={styles.itemContainer}>
       <View style={styles.leftColumn}>
-        <Text style={styles.head}>{item?.customer_name?.trim() || '-'}</Text>
+        <Text style={styles.head}>{item?.customer?.name?.trim() || '-'}</Text>
         <View style={styles.rightColumn}>
-          <Text style={styles.content}>{item?.visit_employee_name || '-'}</Text>
+          <Text style={styles.content}>{item?.employee?.name || '-'}</Text>
           <Text style={[styles.contentRight]}>{formatDate(item?.visit_date, 'dd MMM yyyy HH:mm:ss ') || '-'}</Text>
         </View>
       </View>
       <View style={styles.rightColumn}>
-        <Text style={styles.content}>{item?.purpose_of_visit_name || '-'}</Text>
+        <Text style={styles.content}>{item?.purpose?.name || '-'}</Text>
         <Text style={styles.contentRight}>{item?.approval_status || '-'}</Text>
       </View>
     </TouchableOpacity>

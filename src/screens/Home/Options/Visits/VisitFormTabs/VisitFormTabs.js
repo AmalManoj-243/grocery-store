@@ -7,14 +7,18 @@ import { CustomTabBar } from '@components/TabBar';
 import Customer from './Customer';
 import VisitDetails from './VisitDetails';
 import InAndOut from './InAndOut';
-import { fetchPipelineDetails, fetchVisitPlanDetails } from '@api/details/detailApi';
 import * as Location from 'expo-location';
 import { OverlayLoader } from '@components/Loader';
 import { useAuthStore } from '@stores/auth';
 import { validateFields } from '@utils/validation';
 import { showToast } from '@utils/common';
-import { post } from '@api/services/utils';
+import { formatDate } from '@utils/common/date';
 import { Keyboard } from 'react-native';
+import {
+    fetchVisitPlanDetailsOdoo,
+    createCustomerVisitOdoo,
+    fetchEmployeesOdoo,
+} from '@api/services/generalApi';
 
 
 const VisitFormTabs = ({ navigation, route }) => {
@@ -26,7 +30,6 @@ const VisitFormTabs = ({ navigation, route }) => {
         { key: 'second', title: 'Visit Details' },
         { key: 'third', title: 'In & OUt' },
     ]);
-    // get visitplan id or pipeline id in visit form 
     const { visitPlanId = "", pipelineId = "" } = route?.params || {};
     const [isLoading, setIsLoading] = useState(false);
     const [isSubmitting, setIsSubmitting] = useState(false);
@@ -34,7 +37,7 @@ const VisitFormTabs = ({ navigation, route }) => {
     const currentUser = useAuthStore(state => state.user)
     const [formData, setFormData] = useState({
         customer: '',
-        employee: { id: currentUser.related_profile?._id || '', label: currentUser?.related_profile?.name },
+        employee: '',
         siteLocation: '',
         dateAndTime: new Date(),
         nextVisitDate: null,
@@ -48,76 +51,57 @@ const VisitFormTabs = ({ navigation, route }) => {
         imageUrls: [],
     })
 
-    // fetch visit plan details visit plan id is available ie. means navigating through visit plan 
-    const fetchVisitPlan = async () => {
+    // Auto-fill employee from Odoo
+    useEffect(() => {
+        const loadEmployee = async () => {
+            try {
+                const employees = await fetchEmployeesOdoo();
+                const userName = currentUser?.related_profile?.name || currentUser?.name || '';
+                const match = employees.find(e => e.name?.toLowerCase() === userName?.toLowerCase());
+                if (match) {
+                    setFormData(prev => ({ ...prev, employee: { id: match.id, label: match.name } }));
+                }
+            } catch (err) {
+                console.error('Error loading employee:', err);
+            }
+        };
+        loadEmployee();
+    }, []);
+
+    // Fetch visit plan details if available
+    const loadVisitPlan = async () => {
         setIsLoading(true);
         try {
-            const [detail] = await fetchVisitPlanDetails(visitPlanId);
-            console.log("🚀 ~ file: VisitFormTabs.js:43 ~ fetchVisitPlan ~ detail:", JSON.stringify(detail, null, 3))
-            setFormData(prev => ({
-                ...prev,
-                customer: {
-                    id: detail?.customer_id || '',
-                    label: detail?.customer_name?.trim() || ''
-                },
-                employee: {
-                    id: detail?.visit_employee_id || '',
-                    label: detail?.visit_employee_name?.trim() || ''
-                },
-                dateAndTime: detail?.visit_date || '',
-                visitPurpose: {
-                    id: detail?.purpose_of_visit_id || '',
-                    label: detail?.purpose_of_visit_name
-                },
-                remarks: detail?.remarks || '',
-            }));
+            const detail = await fetchVisitPlanDetailsOdoo(visitPlanId);
+            if (detail) {
+                setFormData(prev => ({
+                    ...prev,
+                    customer: detail.customer ? { id: detail.customer.id, label: detail.customer.name } : '',
+                    employee: detail.employee ? { id: detail.employee.id, label: detail.employee.name } : prev.employee,
+                    dateAndTime: detail.visit_date ? new Date(detail.visit_date) : new Date(),
+                    visitPurpose: detail.purpose ? { id: detail.purpose.id, label: detail.purpose.name } : '',
+                    remarks: detail.remarks || '',
+                }));
+            }
         } catch (error) {
             console.error('Error fetching visit plan details:', error);
-            showToast({ type: 'error', title: 'Error', message: 'Failed to fetch visit plan details. Please try again.' });
-        } finally {
-            setIsLoading(false);
-        }
-    };
-
-    // fetch visit plan details pipeline id is available ie. means navigating through visit plan 
-    const fetchPipeline = async () => {
-        setIsLoading(true);
-        try {
-            const [detail] = await fetchPipelineDetails(pipelineId);
-            setFormData(prev => ({
-                ...prev,
-                customer: {
-                    id: detail?.customer?.customer_id || '',
-                    label: detail?.customer?.name?.trim() || ''
-                },
-                remarks: detail?.remarks || '',
-            }));
-        } catch (error) {
-            console.error('Error fetching pipeline details:', error);
-            showToast({ type: 'error', title: 'Error', message: 'Failed to fetch pipeline details. Please try again.' });
+            showToast({ type: 'error', title: 'Error', message: 'Failed to fetch visit plan details.' });
         } finally {
             setIsLoading(false);
         }
     };
 
     useEffect(() => {
-        if (visitPlanId) {
-            fetchVisitPlan(visitPlanId);
-        } else if (pipelineId) {
-            fetchPipeline(pipelineId)
-        }
-    }, [visitPlanId, pipelineId])
+        if (visitPlanId) loadVisitPlan();
+    }, [visitPlanId])
 
     useEffect(() => {
         (async () => {
-            // Request permission to access location
             let { status } = await Location.requestForegroundPermissionsAsync();
             if (status !== 'granted') {
                 console.log('Permission to access location was denied');
                 return;
             }
-
-            // Get current location
             let location = await Location.getCurrentPositionAsync({});
             setFormData(prev => ({
                 ...prev,
@@ -129,15 +113,9 @@ const VisitFormTabs = ({ navigation, route }) => {
 
 
     const handleFieldChange = (field, value) => {
-        setFormData((prev) => ({
-            ...prev,
-            [field]: value,
-        }));
+        setFormData((prev) => ({ ...prev, [field]: value }));
         if (errors[field]) {
-            setErrors((prevErrors) => ({
-                ...prevErrors,
-                [field]: null,
-            }));
+            setErrors((prevErrors) => ({ ...prevErrors, [field]: null }));
         }
     };
 
@@ -169,48 +147,33 @@ const VisitFormTabs = ({ navigation, route }) => {
         const fieldsToValidate = ['employee', 'customer', 'dateAndTime', 'remarks', 'visitPurpose', 'timeIn', 'timeOut'];
         if (validateForm(fieldsToValidate)) {
             setIsSubmitting(true);
-            const visitData = {
-                employee_id: formData.employee?.id || '',
-                date_time: formData?.dateAndTime || null,
-                customer_id: formData?.customer?.id,
-                contact_no: formData?.contactPerson?.contactNo || null,
-                images: formData.imageUrls || null,
-                purpose_of_visit_id: formData?.visitPurpose?.id || null,
-                remarks: formData?.remarks || null,
-                next_customer_visit_date: formData.nextVisitDate || null,
-                site_location_id: formData?.siteLocation?.id || null,
-                contact_person_id: formData?.contactPerson?.id || null,
-                longitude: formData?.longitude || null,
-                latitude: formData?.latitude || null,
-                pipeline_id: pipelineId || null,
-                visit_plan_id: visitPlanId || null,
-                time_in: formData.timeIn || null,
-                time_out: formData.timeOut || null
-            };
-            // console.log("🚀 ~ submit ~ visitData:", JSON.stringify(visitData, null, 2))
             try {
-                const response = await post("/createCustomerVisitList", visitData);
-                if (response.success) {
-                    showToast({
-                        type: "success",
-                        title: "Success",
-                        message: response.message || "Customer Visit created successfully",
-                    });
-                    navigation.goBack();
-                } else {
-                    console.error("Customer Visit Failed:", response.message);
-                    showToast({
-                        type: "error",
-                        title: "ERROR",
-                        message: response.message || "Customer Visit creation failed",
-                    });
-                }
+                await createCustomerVisitOdoo({
+                    customerId: formData.customer?.id,
+                    employeeId: formData.employee?.id || false,
+                    dateTime: formData.dateAndTime ? formatDate(formData.dateAndTime, 'yyyy-MM-dd HH:mm:ss') : null,
+                    purposeId: formData.visitPurpose?.id || false,
+                    remarks: formData.remarks || '',
+                    longitude: formData.longitude || 0,
+                    latitude: formData.latitude || 0,
+                    contactPerson: formData.contactPerson?.label || '',
+                    contactNumber: formData.contactPerson?.contactNo || '',
+                    timeIn: formData.timeIn ? formatDate(formData.timeIn, 'yyyy-MM-dd HH:mm:ss') : null,
+                    timeOut: formData.timeOut ? formatDate(formData.timeOut, 'yyyy-MM-dd HH:mm:ss') : null,
+                    visitPlanId: visitPlanId ? parseInt(visitPlanId) : false,
+                });
+                showToast({
+                    type: "success",
+                    title: "Success",
+                    message: "Customer Visit created successfully",
+                });
+                navigation.goBack();
             } catch (error) {
-                console.error("Error creating Customer Visit Failed:", error);
+                console.error("Error creating Customer Visit:", error);
                 showToast({
                     type: "error",
                     title: "ERROR",
-                    message: "An unexpected error occurred. Please try again later.",
+                    message: error?.data?.message || error?.message || "An unexpected error occurred.",
                 });
             } finally {
                 setIsSubmitting(false);
@@ -232,7 +195,6 @@ const VisitFormTabs = ({ navigation, route }) => {
                 onIndexChange={setIndex}
                 initialLayout={{ width: layout.width }}
             />
-            {/* <Button onPress={submit}/> */}
             <OverlayLoader visible={isLoading || isSubmitting} />
         </SafeAreaView>
     );

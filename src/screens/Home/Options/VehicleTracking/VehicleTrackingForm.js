@@ -4,7 +4,6 @@ import { fetchVehicleDetailsOdoo } from '@api/services/vehicleDetailsApi';
 import { fetchPurposeOfVisitDropdown } from '@api/services/purposeOfVisitApi';
 import * as Location from 'expo-location';
 import * as ImagePicker from 'expo-image-picker';
-import * as FileSystem from 'expo-file-system';
 import { View, ScrollView, StyleSheet, Pressable, Alert, Modal, FlatList, TouchableOpacity, Image } from 'react-native';
 import { NavigationHeader } from '@components/Header';
 import { SafeAreaView, RoundedScrollContainer } from '@components/containers';
@@ -21,11 +20,11 @@ import { fetchVehiclesOdoo, fetchVehiclesVehicleTracking } from '@api/services/g
 import { fetchVehicleDetails, fetchLocations } from '@api/details/detailApi';
 import { post } from '@api/services/utils';
 import { createVehicleTrackingTripOdoo } from '@api/services/generalApi';
-import { uploadApi } from '@api/uploads';
 import axios from 'axios';
 import { VEHICLE_TRACKING_URL } from '@api/endpoints/endpoints';
 import { OverlayLoader } from '@components/Loader';
-import { cancelVehicleTrackingTripOdoo } from '@api/services/generalApi';
+import { cancelVehicleTrackingTripOdoo, fetchInvoiceByIdOdoo } from '@api/services/generalApi';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 // validation will be handled inline in this file to avoid stale state issues
 // These Odoo `vehicle.tracking` fields are mapped in this form: amount, battery_checking, company_id, completion_status, coolant_water, create_date, create_uid, daily_checks, date, destination, display_name, driver_id, duration, end_fuel_checking, end_fuel_document, end_fuel_document_filename, end_fuel_status, end_km, end_latitude, end_longitude, end_time, end_trip, estimated_time, fuel_checking, fuel_status, id, image_url, invoice_line_ids, invoice_match, invoice_message, invoice_number, km_travelled, number_plate, oil_checking, purpose_of_visit, ref, remarks, source, start_km, start_latitude
 
@@ -165,8 +164,8 @@ const VehicleTrackingForm = ({ navigation, route }) => {
         : (existingTripData?.startKM || ''),
     endTrip: existingTripData?.end_trip || false,
     endKM: existingTripData?.endKM || '0',
-    startTime: existingTripData?.startTime ? new Date(existingTripData.startTime) : new Date(),
-    endTime: existingTripData?.endTime ? new Date(existingTripData.endTime) : null,
+    startTime: (existingTripData?.start_time || existingTripData?.startTime) ? new Date(existingTripData.start_time || existingTripData.startTime) : new Date(),
+    endTime: (existingTripData?.end_time || existingTripData?.endTime) ? new Date(existingTripData.end_time || existingTripData.endTime) : null,
     travelledKM: existingTripData?.travelledKM || '0',
     invoiceNumbers: existingTripData?.invoiceNumbers || '',
     amount: existingTripData?.amount || '0',
@@ -459,13 +458,16 @@ const VehicleTrackingForm = ({ navigation, route }) => {
     });
   };
 
+  // Small delay to let Alert dismiss before launching picker (prevents Android crash)
+  const delayedAction = (fn) => () => setTimeout(fn, 300);
+
   const handleImagePicker = () => {
     Alert.alert(
       "Select Image",
       "Choose an option",
       [
-        { text: "Camera", onPress: openCamera },
-        { text: "Gallery", onPress: openGallery },
+        { text: "Camera", onPress: delayedAction(openCamera) },
+        { text: "Gallery", onPress: delayedAction(openGallery) },
         { text: "Cancel", style: "cancel" }
       ]
     );
@@ -477,8 +479,8 @@ const VehicleTrackingForm = ({ navigation, route }) => {
       "Upload Fuel Invoice",
       "Choose image source",
       [
-        { text: "Camera", onPress: openFuelCamera },
-        { text: "Gallery", onPress: openFuelGallery },
+        { text: "Camera", onPress: delayedAction(openFuelCamera) },
+        { text: "Gallery", onPress: delayedAction(openFuelGallery) },
         { text: "Cancel", style: "cancel" }
       ]
     );
@@ -490,8 +492,8 @@ const VehicleTrackingForm = ({ navigation, route }) => {
       "Upload Odometer Image",
       "Choose image source",
       [
-        { text: "Camera", onPress: openOdometerCamera },
-        { text: "Gallery", onPress: openOdometerGallery },
+        { text: "Camera", onPress: delayedAction(openOdometerCamera) },
+        { text: "Gallery", onPress: delayedAction(openOdometerGallery) },
         { text: "Cancel", style: "cancel" }
       ]
     );
@@ -1202,29 +1204,14 @@ const VehicleTrackingForm = ({ navigation, route }) => {
         }
       }
 
-      // If a fuel invoice image was selected, upload it and set `image_url` on the trip
+      // Pass fuel invoice URI as-is; generalApi will convert to base64 (same as odometer_image)
       if (formData.fuelInvoiceUri) {
-        try {
-          const fileUri = formData.fuelInvoiceUri;
-          console.log('[VehicleTrackingForm] Uploading fuel invoice image:', fileUri);
-          const uploadUrl = await uploadApi(fileUri);
-          if (uploadUrl) {
-            submitData.image_url = uploadUrl;
-            console.log('[VehicleTrackingForm] Fuel invoice uploaded, image_url set:', uploadUrl);
-          } else {
-            // Fallback: attach data URI so Odoo receives something (may not be ideal)
-            try {
-              const base64 = await FileSystem.readAsStringAsync(fileUri, { encoding: FileSystem.EncodingType.Base64 });
-              submitData.image_url = `data:image/png;base64,${base64}`;
-              console.log('[VehicleTrackingForm] Fuel invoice base64 attached as data URI (fallback)');
-            } catch (readErr) {
-              console.warn('Failed to read fuel invoice for fallback data URI:', readErr?.message || readErr);
-            }
-          }
-        } catch (err) {
-          console.error('Failed to upload fuel invoice image:', err);
-          showToastMessage('Failed to upload fuel invoice image', 'error');
-        }
+        submitData.upload_path = formData.fuelInvoiceUri;
+      }
+
+      // Pass main image URI as-is; generalApi will convert to base64 (same as odometer_image)
+      if (formData.imageUri) {
+        submitData.image_url = formData.imageUri;
       }
 
       // Log the payload we'll send to the API for debugging (without image_128)
@@ -1423,7 +1410,8 @@ const VehicleTrackingForm = ({ navigation, route }) => {
           </View>
         )}
 
-        {/* Trip Details Group */}
+        {/* Vehicle Information */}
+        <Text style={styles.sectionTitle}>Vehicle Information</Text>
         <View style={styles.sectionGroup}>
           {/* Date */}
           <FormInput
@@ -1574,58 +1562,65 @@ const VehicleTrackingForm = ({ navigation, route }) => {
         
 
 
-        {/* Started Location */}
-        <FormInput
-          label="Started Location:"
-          value={currentLocationName || 'Fetching location...'}
-          editable={false}
-          style={{ backgroundColor: '#f5f5f5' }}
-        />
+        {/* Route Details */}
+        <Text style={styles.sectionTitle}>Route Details</Text>
+        <View style={styles.sectionGroup}>
+          {/* Started Location */}
+          <FormInput
+            label="Started Location:"
+            value={currentLocationName || 'Fetching location...'}
+            editable={false}
+            style={{ backgroundColor: '#f5f5f5' }}
+          />
 
-        {/* Source */}
-        <FormInput
-          label="Source:"
-          value={formData.source}
-          onPress={isFieldDisabled('source') ? null : () => openDropdown('source', dropdowns.sourceLocations)}
-          error={errors.source}
-          dropIcon="chevron-down"
-          required
-          style={getFieldStyle('source')}
-        />
-        {/* Source Match Indicator */}
-        <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 6, marginBottom: 8 }}>
-          <Text style={{ fontSize: 13, fontFamily: FONT_FAMILY.urbanistMedium, marginRight: 8 }}>Source Match:</Text>
-          {sourceMatched === null ? (
-            <Text style={{ color: COLORS.gray }}>Not verified</Text>
-          ) : sourceMatched === true ? (
-            <Text style={{ color: COLORS.green }}>✓ Verified ({sourceDistance ? Math.round(sourceDistance) + ' m' : ''})</Text>
-          ) : (
-            <Text style={{ color: '#B00020' }}>✗ Not verified ({sourceDistance ? Math.round(sourceDistance) + ' m' : ''})</Text>
-          )}
-          <Pressable onPress={verifySource} style={{ marginLeft: 12 }}>
-            <Text style={{ color: COLORS.primaryThemeColor }}>Verify</Text>
-          </Pressable>
+          {/* Source */}
+          <FormInput
+            label="Source:"
+            value={formData.source}
+            onPress={isFieldDisabled('source') ? null : () => openDropdown('source', dropdowns.sourceLocations)}
+            error={errors.source}
+            dropIcon="chevron-down"
+            required
+            style={getFieldStyle('source')}
+          />
+          {/* Source Match Indicator */}
+          <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 6, marginBottom: 8 }}>
+            <Text style={{ fontSize: 13, fontFamily: FONT_FAMILY.urbanistMedium, marginRight: 8 }}>Source Match:</Text>
+            {sourceMatched === null ? (
+              <Text style={{ color: COLORS.gray }}>Not verified</Text>
+            ) : sourceMatched === true ? (
+              <Text style={{ color: COLORS.green }}>✓ Verified ({sourceDistance ? Math.round(sourceDistance) + ' m' : ''})</Text>
+            ) : (
+              <Text style={{ color: '#B00020' }}>✗ Not verified ({sourceDistance ? Math.round(sourceDistance) + ' m' : ''})</Text>
+            )}
+            <Pressable onPress={verifySource} style={{ marginLeft: 12 }}>
+              <Text style={{ color: COLORS.primaryThemeColor }}>Verify</Text>
+            </Pressable>
+          </View>
+
+          {/* Destination */}
+          <FormInput
+            label="Destination:"
+            value={formData.destination}
+            onPress={isFieldDisabled('destination') ? null : () => openDropdown('destination', dropdowns.destinations)}
+            error={errors.destination}
+            dropIcon="chevron-down"
+            required
+            style={getFieldStyle('destination')}
+          />
+
+          {/* Estimated Time */}
+          <FormInput
+            label="Estimated Time:"
+            value={formData.estimatedTime}
+            onChangeText={(value) => handleInputChange('estimatedTime', value)}
+            placeholder="Estimated time"
+          />
         </View>
 
-        {/* Destination */}
-        <FormInput
-          label="Destination:"
-          value={formData.destination}
-          onPress={isFieldDisabled('destination') ? null : () => openDropdown('destination', dropdowns.destinations)}
-          error={errors.destination}
-          dropIcon="chevron-down"
-          required
-          style={getFieldStyle('destination')}
-        />
-
-        {/* Estimated Time */}
-        <FormInput
-          label="Estimated Time:"
-          value={formData.estimatedTime}
-          onChangeText={(value) => handleInputChange('estimatedTime', value)}
-          placeholder="Estimated time"
-        />
-
+        {/* Trip Controls */}
+        <Text style={styles.sectionTitle}>Trip Controls</Text>
+        <View style={styles.sectionGroup}>
         {/* Start Trip */}
         <View style={styles.checkboxContainer}>
           <CheckBox
@@ -1656,99 +1651,146 @@ const VehicleTrackingForm = ({ navigation, route }) => {
           </View>
         )}
 
-        {/* Trip Actions - Only show when trip is started */}
+        {/* Cancel Trip - Only show when trip is started */}
         {formData.isTripStarted && formData.tripStatus !== 'completed' && (
-          <View style={styles.tripActionsContainer}>
-            <Pressable
-              style={[styles.actionButton, styles.cancelButton]}
-              onPress={handleCancelTrip}
-            >
-              <Text style={styles.cancelButtonText}>Cancel Trip</Text>
-            </Pressable>
-           
-           
+          <View style={styles.checkboxContainer}>
+            <CheckBox
+              label="Cancel Trip"
+              checked={formData.cancelTrip}
+              onPress={(value) => {
+                handleInputChange('cancelTrip', value);
+                if (value) {
+                  handleCancelTrip();
+                }
+              }}
+            />
+            {formData.cancelTrip && (
+              <Text style={styles.tripStatusText}>
+                Trip will be cancelled
+              </Text>
+            )}
           </View>
         )}
-
-        {/* Start KM */}
-        <FormInput
-          label="Start KM :"
-          value={formData.startKM}
-          onChangeText={(value) => handleInputChange('startKM', value)}
-          placeholder="Start KM"
-          keyboardType="numeric"
-          editable={formData.tripStatus !== 'in_progress'}
-        />
-
-
-        {/* End KM */}
-        <FormInput
-          label="End KM :"
-          value={formData.endKM}
-          onChangeText={(value) => handleInputChange('endKM', value)}
-          keyboardType="numeric"
-        />
-
-        {/* Start Time */}
-        <FormInput
-          label="Start Time :"
-          value={formatDateTime(formData.startTime)}
-          onPress={() => setIsStartTimePickerVisible(true)}
-          editable={false}
-        />
-
-        {/* End Time */}
-        <FormInput
-          label="End Time :"
-          value={formatDateTime(formData.endTime)}
-          onPress={() => setIsEndTimePickerVisible(true)}
-          editable={false}
-        />
-
-        {/* Travelled KM */}
-        <FormInput
-          label="Travelled KM :"
-          value={formData.travelledKM}
-          editable={false}
-          style={styles.readOnlyInput}
-        />
-
-        {/* Purpose of Visit */}
-        <FormInput
-          label="Purpose of Visit:"
-          value={purposeOfVisit}
-          onPress={() => openDropdown('purposeOfVisit', dropdowns.purposesOfVisit)}
-          dropIcon="chevron-down"
-          placeholder="Select purpose of visit"
-          required
-        />
-
-
-        {/* Invoice Numbers with QR Scanner */}
-        <View style={styles.inputWithIconContainer}>
-          <View style={styles.inputWrapper}>
-            <FormInput
-              label="Invoice Numbers :"
-              value={formData.invoiceNumbers}
-              onChangeText={(value) => handleInputChange('invoiceNumbers', value)}
-              placeholder="Invoice numbers"
-            />
-          </View>
-            {/* QR Scanner button removed */}
         </View>
 
-        {/* Amount */}
-        <FormInput
-          label="Amount :"
-          value={formData.amount}
-          onChangeText={(value) => handleInputChange('amount', value)}
-          keyboardType="numeric"
-        />
+        {/* Odometer & Timing */}
+        <Text style={styles.sectionTitle}>Odometer & Timing</Text>
+        <View style={styles.sectionGroup}>
+          {/* Start KM */}
+          <FormInput
+            label="Start KM :"
+            value={formData.startKM}
+            onChangeText={(value) => handleInputChange('startKM', value)}
+            placeholder="Start KM"
+            keyboardType="numeric"
+            editable={formData.tripStatus !== 'in_progress'}
+          />
 
-        
+          {/* Start Time */}
+          <FormInput
+            label="Start Time :"
+            value={formatDateTime(formData.startTime)}
+            onPress={() => setIsStartTimePickerVisible(true)}
+            editable={false}
+          />
 
-        {/* Vehicle Checklist */}
-        <Text style={styles.sectionTitle}>Vehicle Checklist :</Text>
+          {/* End KM */}
+          <FormInput
+            label="End KM :"
+            value={formData.endKM}
+            onChangeText={(value) => handleInputChange('endKM', value)}
+            keyboardType="numeric"
+          />
+
+          {/* End Time */}
+          <FormInput
+            label="End Time :"
+            value={formatDateTime(formData.endTime)}
+            onPress={() => setIsEndTimePickerVisible(true)}
+            editable={false}
+          />
+
+          {/* Travelled KM */}
+          <FormInput
+            label="Travelled KM :"
+            value={formData.travelledKM}
+            editable={false}
+            style={styles.readOnlyInput}
+          />
+        </View>
+
+        {/* Trip Details */}
+        <Text style={styles.sectionTitle}>Trip Details</Text>
+        <View style={styles.sectionGroup}>
+          {/* Purpose of Visit */}
+          <FormInput
+            label="Purpose of Visit:"
+            value={purposeOfVisit}
+            onPress={() => openDropdown('purposeOfVisit', dropdowns.purposesOfVisit)}
+            dropIcon="chevron-down"
+            placeholder="Select purpose of visit"
+            required
+          />
+
+          {/* Invoice Numbers */}
+          <View style={styles.inputWithIconContainer}>
+            <View style={styles.inputWrapper}>
+              <FormInput
+                label="Invoice Numbers :"
+                value={formData.invoiceNumbers}
+                onChangeText={(value) => handleInputChange('invoiceNumbers', value)}
+                placeholder="Invoice numbers"
+              />
+            </View>
+            <Pressable
+              style={styles.qrIconButton}
+              onPress={() => {
+                navigation.navigate('InvoiceScannerScreen', {
+                  onScan: async (scannedData) => {
+                    try {
+                      let invoiceId;
+                      const urlMatch = scannedData.match(/\/customer-invoices\/(\d+)/);
+                      if (urlMatch) {
+                        invoiceId = parseInt(urlMatch[1], 10);
+                      } else {
+                        invoiceId = parseInt(scannedData, 10);
+                      }
+                      if (isNaN(invoiceId) || invoiceId <= 0) {
+                        showToastMessage('Invalid QR code. Expected an invoice ID or URL.');
+                        return;
+                      }
+                      const invoice = await fetchInvoiceByIdOdoo(invoiceId);
+                      if (invoice) {
+                        handleInputChange('invoiceNumbers', invoice.name || String(invoiceId));
+                        if (invoice.amount_total) {
+                          handleInputChange('amount', String(invoice.amount_total));
+                        }
+                        showToastMessage('Invoice details filled successfully');
+                      } else {
+                        showToastMessage('No invoice found for this QR code');
+                      }
+                    } catch (error) {
+                      showToastMessage(`Error fetching invoice: ${error.message}`);
+                    }
+                  },
+                });
+              }}
+            >
+              <MaterialCommunityIcons name="barcode-scan" size={22} color="#fff" />
+            </Pressable>
+          </View>
+
+          {/* Amount */}
+          <FormInput
+            label="Amount :"
+            value={formData.amount}
+            onChangeText={(value) => handleInputChange('amount', value)}
+            keyboardType="numeric"
+          />
+        </View>
+
+        {/* Pre-Trip Checklist */}
+        <Text style={styles.sectionTitle}>Pre-Trip Checklist</Text>
         <View style={styles.checklistContainer}>
           <CheckBox
             label="Coolent Water"
@@ -1788,36 +1830,37 @@ const VehicleTrackingForm = ({ navigation, route }) => {
           />
         </View>
 
-        {/* Remarks */}
-        <FormInput
-          label="Remarks :"
-          value={formData.remarks}
-          onChangeText={(value) => handleInputChange('remarks', value)}
-          placeholder="Enter remarks"
-          multiline
-          numberOfLines={4}
-          style={styles.remarksInput}
-        />
+        {/* Notes & Attachments */}
+        <Text style={styles.sectionTitle}>Notes & Attachments</Text>
+        <View style={styles.sectionGroup}>
+          {/* Remarks */}
+          <FormInput
+            label="Remarks :"
+            value={formData.remarks}
+            onChangeText={(value) => handleInputChange('remarks', value)}
+            placeholder="Enter remarks"
+            multiline
+            numberOfLines={4}
+            style={styles.remarksInput}
+          />
 
-        {/* Image Upload Button */}
-        <View style={styles.imageUploadContainer}>
-          <Pressable style={[
-            styles.imagePickerButton,
-            formData.imageUri && styles.imagePickerButtonSelected
-          ]} onPress={handleImagePicker}>
-            <Text style={styles.imagePickerIcon}>
-              {formData.imageUri ? '✓' : '📷'}
-            </Text>
-            <Text style={styles.imagePickerText}>
-              {formData.imageUri ? '✓' : '+'}
-            </Text>
-          </Pressable>
-          {formData.imageUri && (
-            <Text style={styles.imageSelectedText}>Image selected</Text>
-          )}
-
-
-         
+          {/* Image Upload Button */}
+          <View style={styles.imageUploadContainer}>
+            <Pressable style={[
+              styles.imagePickerButton,
+              formData.imageUri && styles.imagePickerButtonSelected
+            ]} onPress={handleImagePicker}>
+              <Text style={styles.imagePickerIcon}>
+                {formData.imageUri ? '✓' : '📷'}
+              </Text>
+              <Text style={styles.imagePickerText}>
+                {formData.imageUri ? '✓' : '+'}
+              </Text>
+            </Pressable>
+            {formData.imageUri && (
+              <Text style={styles.imageSelectedText}>Image selected</Text>
+            )}
+          </View>
         </View>
 
         {/* Submit Button */}
@@ -2000,10 +2043,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     marginBottom: 5,
-  },
-  qrIcon: {
-    fontSize: 24,
-    color: 'white',
   },
   tripStatusText: {
     fontSize: 12,

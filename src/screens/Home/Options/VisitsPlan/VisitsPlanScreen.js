@@ -7,46 +7,43 @@ import { ConfirmationModal, RulesModal } from '@components/Modal';
 import { Button, FABButton } from '@components/common/Button';
 import { useFocusEffect } from '@react-navigation/native';
 import { useDataFetching } from '@hooks';
-import { fetchVisitPlan } from '@api/services/generalApi';
+import { fetchVisitPlansOdoo, sendVisitPlansForApprovalOdoo } from '@api/services/generalApi';
 import { FlashList } from '@shopify/flash-list';
 import VisitPlanList from './VisitPlanList';
 import { formatData } from '@utils/formatters';
-import { EmptyState } from '@components/common/empty';
+import { EmptyState, EmptyItem } from '@components/common/empty';
 import { formatDate } from 'date-fns';
-import { useAuthStore } from '@stores/auth';
 import { showToast } from '@utils/common';
-import { put } from '@api/services/utils';
 import { COLORS } from '@constants/theme';
 
 const VisitsPlanScreen = ({ navigation }) => {
-    const currentUserId = useAuthStore(state => state.user?.related_profile?._id);
     const [isVisible, setIsVisible] = useState(false);
     const [date, setDate] = useState(new Date());
     const formattedDate = formatDate(date, 'yyyy-MM-dd');
     const [isConfirmationModalVisible, setIsConfirmationModalVisible] = useState(false);
 
-    const { data, loading, fetchData, fetchMoreData } = useDataFetching(fetchVisitPlan);
+    const { data, loading, fetchData, fetchMoreData } = useDataFetching(fetchVisitPlansOdoo);
 
-    const visitPlansNew = data.filter(visitPlan => visitPlan.approval_status === 'New');
-    const allPending = data.every(visitPlan => visitPlan.approval_status === 'Pending');
+    const visitPlansNew = data.filter(visitPlan => visitPlan.approval_status === 'new');
+    const allPending = data.every(visitPlan => visitPlan.approval_status === 'pending');
 
-    const visitPlanIdsForApproval = visitPlansNew.map(visitPlan => visitPlan._id);
+    const visitPlanIdsForApproval = visitPlansNew.map(visitPlan => visitPlan.id);
 
     useFocusEffect(
         useCallback(() => {
-            fetchData({ date: formattedDate, employeeId: currentUserId });
+            fetchData({ date: formattedDate });
         }, [date])
     );
 
     const handleLoadMore = () => {
-        fetchMoreData({ date: formattedDate, employeeId: currentUserId });
+        fetchMoreData({ date: formattedDate });
     };
 
     const renderItem = ({ item }) => {
         if (item.empty) {
             return <EmptyItem />;
         }
-        return <VisitPlanList item={item} onPress={() => navigation.navigate('VisitPlanDetails', { id: item._id })} />;
+        return <VisitPlanList item={item} onPress={() => navigation.navigate('VisitPlanDetails', { id: item.id })} />;
     };
 
     const renderEmptyState = () => (
@@ -83,18 +80,10 @@ const VisitsPlanScreen = ({ navigation }) => {
 
     const updatePendingApproval = async () => {
         setIsConfirmationModalVisible(false);
-        const visitPlanUpdateData = {
-            visit_plan_id: visitPlanIdsForApproval,
-            approval_status: 'Pending'
-        };
         try {
-            const response = await put('/updateVisitPlan/updateApprovalStatus', visitPlanUpdateData);
-            if (response.success) {
-                showToast({ type: 'success', message: response.message, title: 'Success' });
-                fetchData({ date: formattedDate, employeeId: currentUserId });
-            } else {
-                showToast({ type: 'error', message: response.message, title: 'Error' });
-            }
+            await sendVisitPlansForApprovalOdoo(visitPlanIdsForApproval);
+            showToast({ type: 'success', message: 'Visit plans sent for approval', title: 'Success' });
+            fetchData({ date: formattedDate });
         } catch (error) {
             console.error('Error updating approval status:', error);
             showToast({ type: 'error', message: 'Failed to update approval status', title: 'Error' });

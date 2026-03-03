@@ -4,14 +4,13 @@ import { SafeAreaView, RoundedScrollContainer } from '@components/containers';
 import { NavigationHeader } from '@components/Header';
 import { LoadingButton } from '@components/common/Button';
 import { TextInput as FormInput } from '@components/common/TextInput';
-import { fetchCustomersDropdown, fetchEmployeesDropdown, fetchPurposeofVisitDropdown } from '@api/dropdowns/dropdownApi';
 import { DropdownSheet } from '@components/common/BottomSheets';
 import DateTimePickerModal from 'react-native-modal-datetime-picker';
 import { formatDate } from '@utils/common/date';
 import { useAuthStore } from '@stores/auth';
 import { validateFields } from '@utils/validation';
-import { post } from '@api/services/utils';
 import { showToast } from '@utils/common';
+import { fetchCustomersOdoo, fetchEmployeesOdoo, fetchVisitPurposesOdoo, createVisitPlanOdoo } from '@api/services/generalApi';
 
 const VisitPlanForm = ({ navigation }) => {
 
@@ -26,7 +25,6 @@ const VisitPlanForm = ({ navigation }) => {
   const [formData, setFormData] = useState({
     customer: '',
     assignedTo: { id: currentUser?.related_profile?._id || '', label: currentUser?.related_profile?.name || '' },
-    brand: '',
     selectDuration: '',
     dateAndTime: '',
     visitPurpose: '',
@@ -36,13 +34,11 @@ const VisitPlanForm = ({ navigation }) => {
   const [dropdown, setDropdown] = useState({
     customer: [],
     assignedTo: [],
-    brand: [],
     selectDuration: [
       { id: 'tomorrow', label: 'Tomorrow' },
       { id: 'custom', label: 'Custom Date' }
     ],
     visitPurpose: [],
-    remarks: [],
   });
 
   const handleFieldChange = (field, value) => {
@@ -61,15 +57,25 @@ const VisitPlanForm = ({ navigation }) => {
   useEffect(() => {
     const fetchDropdownData = async () => {
       try {
-        const customerDropdown = await fetchCustomersDropdown();
-        const assignedToDropdown = await fetchEmployeesDropdown();
-        const visitPurposeDropdown = await fetchPurposeofVisitDropdown();
+        const [customers, employees, purposes] = await Promise.all([
+          fetchCustomersOdoo(),
+          fetchEmployeesOdoo(),
+          fetchVisitPurposesOdoo(),
+        ]);
         setDropdown((prevDropdown) => ({
           ...prevDropdown,
-          customer: customerDropdown.map((data) => ({ id: data._id, label: data.name?.trim() })),
-          assignedTo: assignedToDropdown.map((data) => ({ id: data._id, label: data.name })),
-          visitPurpose: visitPurposeDropdown.map((data) => ({ id: data._id, label: data.name }))
+          customer: customers.map(c => ({ id: c.id, label: c.name })),
+          assignedTo: employees.map(e => ({ id: e.id, label: e.name })),
+          visitPurpose: purposes.map(p => ({ id: p.id, label: p.name })),
         }));
+        // Auto-fill assigned to if not set
+        if (!formData.assignedTo?.id) {
+          const userName = currentUser?.related_profile?.name || currentUser?.name || '';
+          const match = employees.find(e => e.name?.toLowerCase() === userName?.toLowerCase());
+          if (match) {
+            setFormData(prev => ({ ...prev, assignedTo: { id: match.id, label: match.name } }));
+          }
+        }
       } catch (error) {
         console.error('Error fetching dropdown data:', error);
       }
@@ -158,29 +164,22 @@ const VisitPlanForm = ({ navigation }) => {
     const fieldsToValidate = ['customer', 'dateAndTime', 'visitPurpose', 'remarks'];
     if (validateForm(fieldsToValidate)) {
       setIsSubmitting(true);
-      const visitPlanData = {
-        visit_date: formData.dateAndTime,
-        customer_id: formData.customer?.id,
-        purpose_of_visit_id: formData.visitPurpose?.id,
-        sales_person_id: currentUser?.related_profile?._id || '',
-        remarks: formData.remarks,
-        visit_employee_id: formData?.assignedTo?.id,
-        // created_by_id: currentUser?._id
-      };
       try {
-        const response = await post("/createVisitPlan", visitPlanData);
-        if (response.success) {
-          showToast({ type: "success", title: "Success", message: response.message || "Visit Plan created successfully" });
-          navigation.navigate("VisitsPlanScreen");
-        } else {
-          showToast({ type: "error", title: "Error", message: response.message || "Create Visit Plan failed" });
-        }
+        await createVisitPlanOdoo({
+          customerId: formData.customer?.id,
+          employeeId: formData.assignedTo?.id || false,
+          visitDate: formData.dateAndTime ? formatDate(formData.dateAndTime, 'yyyy-MM-dd HH:mm:ss') : null,
+          purposeId: formData.visitPurpose?.id || false,
+          remarks: formData.remarks || '',
+        });
+        showToast({ type: "success", title: "Success", message: "Visit Plan created successfully" });
+        navigation.navigate("VisitsPlanScreen");
       } catch (error) {
-        showToast({ type: "error", title: "Error", message: "An unexpected error occurred. Please try again later." });
+        console.error('Error creating visit plan:', error);
+        showToast({ type: "error", title: "Error", message: error?.data?.message || error?.message || "Create Visit Plan failed" });
       } finally {
         setIsSubmitting(false);
       }
-      setIsSubmitting(false);
     }
   };
 
@@ -214,7 +213,7 @@ const VisitPlanForm = ({ navigation }) => {
         <FormInput
           label={"Date & Time"}
           placeholder={"Select visit time"}
-          dropIcon={"menu-down"}
+          dropIcon={"calendar"}
           required
           editable={false}
           value={formData.dateAndTime ? formatDate(formData.dateAndTime, 'dd-MM-yyyy HH:mm:ss') : "Select visit time"}
@@ -234,7 +233,7 @@ const VisitPlanForm = ({ navigation }) => {
         <FormInput
           label={"Remarks"}
           required
-          placeholder={"Enter remarks"}
+          placeholder={"Enter Remarks"}
           multiline={true}
           numberOfLines={5}
           validate={errors.remarks}
