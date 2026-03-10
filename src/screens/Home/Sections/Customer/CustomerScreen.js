@@ -10,9 +10,10 @@ import { fetchCustomersOdoo } from '@api/services/generalApi';
 
 import { useDataFetching, useDebouncedSearch } from '@hooks';
 import Text from '@components/Text';
-import { TouchableOpacity, ActivityIndicator, View, Image } from 'react-native';
+import { TouchableOpacity, ActivityIndicator, View } from 'react-native';
 import { COLORS, FONT_FAMILY } from '@constants/theme';
 import { Button, FABButton } from '@components/common/Button';
+import CustomerAvatar from '@components/common/CustomerAvatar';
 
 const CustomerScreen = ({ navigation, route }) => {
   const isFocused = useIsFocused();
@@ -57,11 +58,7 @@ const CustomerScreen = ({ navigation, route }) => {
         }}
       >
         <View style={{ flexDirection: 'row', alignItems: 'center', margin: 5 }}>
-          <Image
-            source={require('@assets/icons/common/user_bg.png')}
-            tintColor={COLORS.primaryThemeColor}
-            style={{ width: 45, height: 45 }}
-          />
+          <CustomerAvatar imageBase64={item?.image} width={45} height={45} />
           <View style={{ width: 10 }} />
           <Text
             style={{
@@ -125,3 +122,4 @@ const CustomerScreen = ({ navigation, route }) => {
 };
 
 export default CustomerScreen;
+

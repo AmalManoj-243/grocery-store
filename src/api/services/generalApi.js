@@ -1137,7 +1137,7 @@ export const fetchCustomersOdoo = async ({ offset = 0, limit = 50, searchText } 
             fields: [
               "id", "name", "email", "phone",
               "street", "street2", "city", "zip", "country_id",
-              "partner_latitude", "partner_longitude"
+              "partner_latitude", "partner_longitude", "image_1920"
             ],
             offset,
             limit,
@@ -1170,9 +1170,441 @@ export const fetchCustomersOdoo = async ({ offset = 0, limit = 50, searchText } 
       ].filter(Boolean).join(", "),
       latitude: p.partner_latitude || 0,
       longitude: p.partner_longitude || 0,
+      image: p.image_1920 || null,
     }));
   } catch (error) {
     console.error("fetchCustomersOdoo error:", error);
+    throw error;
+  }
+};
+
+// Fetch customer category counts for dashboard
+export const fetchCustomerCategoryCounts = async () => {
+  try {
+    const headers = await getOdooAuthHeaders();
+
+    // Fetch all customer categories with counts
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: "2.0",
+        method: "call",
+        params: {
+          model: "res.partner",
+          method: "search_read",
+          args: [[]],
+          kwargs: {
+            fields: [
+              "id", "customer_category", "active", "is_qualified", "customer_rank", "create_date"
+            ],
+            limit: 10000,
+          },
+        },
+      },
+      { headers }
+    );
+
+    if (response.data.error) {
+      throw new Error("Odoo JSON-RPC error");
+    }
+
+    const partners = response.data.result || [];
+    const today = new Date().toISOString().split('T')[0];
+
+    // Count by categories
+    const counts = {
+      new: 0,
+      registered_leads: 0,
+      active_customers: 0,
+      open_leads: 0,
+      others: 0,
+      customer_location_update: 0,
+    };
+
+    partners.forEach((p) => {
+      // New customers - created today with customer_rank > 0
+      if (p.create_date && p.create_date.startsWith(today) && p.customer_rank > 0) {
+        counts.new++;
+      }
+
+      // Active Customers - active and customer_rank > 0
+      if (p.active && p.customer_rank > 0) {
+        counts.active_customers++;
+      }
+
+      // Others - customer_rank = 0 or not a customer
+      if (p.customer_rank === 0) {
+        counts.others++;
+      }
+
+      // Customer Location Update - all active customers
+      if (p.active) {
+        counts.customer_location_update++;
+      }
+    });
+
+    // Fetch leads count for registered_leads and open_leads
+    const leadsResponse = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: "2.0",
+        method: "call",
+        params: {
+          model: "crm.lead",
+          method: "search_read",
+          args: [[]],
+          kwargs: {
+            fields: ["id", "probability", "stage_id"],
+            limit: 10000,
+          },
+        },
+      },
+      { headers }
+    );
+
+    if (!leadsResponse.data.error) {
+      const leads = leadsResponse.data.result || [];
+      counts.registered_leads = leads.filter(l => l.probability === 0 || !l.stage_id).length;
+      counts.open_leads = leads.filter(l => l.probability > 0 || l.stage_id).length;
+    }
+
+    return counts;
+  } catch (error) {
+    console.error("fetchCustomerCategoryCounts error:", error);
+    throw error;
+  }
+};
+
+// Fetch registered leads (CRM Leads)
+export const fetchRegisteredLeads = async ({ offset = 0, limit = 50, searchText } = {}) => {
+  try {
+    let domain = [];
+
+    if (searchText && searchText.trim() !== "") {
+      const term = searchText.trim();
+      domain = [
+        "|",
+        ["name", "ilike", term],
+        ["contact_name", "ilike", term],
+        "|",
+        ["email_from", "ilike", term],
+        ["phone", "ilike", term],
+      ];
+    }
+
+    const headers = await getOdooAuthHeaders();
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: "2.0",
+        method: "call",
+        params: {
+          model: "crm.lead",
+          method: "search_read",
+          args: [domain],
+          kwargs: {
+            fields: [
+              "id", "name", "contact_name", "email_from", "phone",
+              "probability", "stage_id", "expected_revenue", "user_id", "create_date"
+            ],
+            offset,
+            limit,
+            order: "create_date desc",
+          },
+        },
+      },
+      { headers }
+    );
+
+    if (response.data.error) {
+      throw new Error("Odoo JSON-RPC error");
+    }
+
+    // Filter to get only leads in New stage (probability = 0)
+    const leads = (response.data.result || []).filter(l => !l.probability || l.probability === 0);
+
+    return leads.map((l) => ({
+      id: l.id,
+      name: l.name || "",
+      contactName: l.contact_name || "",
+      email: l.email_from || "",
+      phone: l.phone || "",
+      expectedRevenue: l.expected_revenue || 0,
+      salesperson: l.user_id && Array.isArray(l.user_id) ? l.user_id[1] : "",
+      stage: l.stage_id && Array.isArray(l.stage_id) ? l.stage_id[1] : "New",
+      probability: l.probability || 0,
+    }));
+  } catch (error) {
+    console.error("fetchRegisteredLeads error:", error);
+    throw error;
+  }
+};
+
+// Fetch open leads (CRM Leads with probability > 0)
+export const fetchOpenLeads = async ({ offset = 0, limit = 50, searchText } = {}) => {
+  try {
+    let domain = [["probability", ">", 0]];
+
+    if (searchText && searchText.trim() !== "") {
+      const term = searchText.trim();
+      domain.push(["|", ["name", "ilike", term], ["contact_name", "ilike", term]]);
+    }
+
+    const headers = await getOdooAuthHeaders();
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: "2.0",
+        method: "call",
+        params: {
+          model: "crm.lead",
+          method: "search_read",
+          args: [domain],
+          kwargs: {
+            fields: [
+              "id", "name", "contact_name", "email_from", "phone",
+              "probability", "stage_id", "expected_revenue", "user_id", "create_date"
+            ],
+            offset,
+            limit,
+            order: "create_date desc",
+          },
+        },
+      },
+      { headers }
+    );
+
+    if (response.data.error) {
+      throw new Error("Odoo JSON-RPC error");
+    }
+
+    const leads = response.data.result || [];
+
+    return leads.map((l) => ({
+      id: l.id,
+      name: l.name || "",
+      contactName: l.contact_name || "",
+      email: l.email_from || "",
+      phone: l.phone || "",
+      expectedRevenue: l.expected_revenue || 0,
+      salesperson: l.user_id && Array.isArray(l.user_id) ? l.user_id[1] : "",
+      stage: l.stage_id && Array.isArray(l.stage_id) ? l.stage_id[1] : "New",
+      probability: l.probability || 0,
+    }));
+  } catch (error) {
+    console.error("fetchOpenLeads error:", error);
+    throw error;
+  }
+};
+
+// Fetch customers by category (Active Qualified, Inactive Qualified, etc.)
+export const fetchCustomersByCategory = async ({ category, offset = 0, limit = 50, searchText } = {}) => {
+  try {
+    // 🔍 Domain for category and search
+    let domain = [];
+
+    // Filter by customer_category
+    if (category) {
+      domain.push(["customer_category", "=", category]);
+    }
+
+    // Add search filter if provided
+    if (searchText && searchText.trim() !== "") {
+      const term = searchText.trim();
+      domain.push(["|", ["name", "ilike", term], ["phone", "ilike", term]]);
+    }
+
+    const headers = await getOdooAuthHeaders();
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: "2.0",
+        method: "call",
+        params: {
+          model: "res.partner",
+          method: "search_read",
+          args: [domain],
+          kwargs: {
+            fields: [
+              "id", "name", "email", "phone",
+              "street", "street2", "city", "zip", "country_id",
+              "partner_latitude", "partner_longitude",
+              "is_qualified", "customer_category", "active", "image_1920"
+            ],
+            offset,
+            limit,
+            order: "name asc",
+          },
+        },
+      },
+      { headers }
+    );
+
+    if (response.data.error) {
+      console.log("Odoo JSON-RPC error (fetchCustomersByCategory):", response.data.error);
+      throw new Error("Odoo JSON-RPC error");
+    }
+
+    const partners = response.data.result || [];
+
+    return partners.map((p) => ({
+      id: p.id,
+      name: p.name || "",
+      email: p.email || "",
+      phone: p.phone || "",
+      address: [
+        p.street,
+        p.street2,
+        p.city,
+        p.zip,
+        p.country_id && Array.isArray(p.country_id) ? p.country_id[1] : ""
+      ].filter(Boolean).join(", "),
+      latitude: p.partner_latitude || 0,
+      longitude: p.partner_longitude || 0,
+      isQualified: p.is_qualified || false,
+      customerCategory: p.customer_category || "",
+      active: p.active || true,
+      image: p.image_1920 || null,
+    }));
+  } catch (error) {
+    console.error("fetchCustomersByCategory error:", error);
+    throw error;
+  }
+};
+
+// Fetch new customers (registered today or recent)
+export const fetchNewCustomers = async ({ offset = 0, limit = 50, searchText } = {}) => {
+  try {
+    const today = new Date().toISOString().split('T')[0]; // YYYY-MM-DD format
+    let domain = [["create_date", ">=", `${today} 00:00:00`]];
+
+    if (searchText && searchText.trim() !== "") {
+      const term = searchText.trim();
+      domain.push(["|", ["name", "ilike", term], ["phone", "ilike", term]]);
+    }
+
+    const headers = await getOdooAuthHeaders();
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: "2.0",
+        method: "call",
+        params: {
+          model: "res.partner",
+          method: "search_read",
+          args: [domain],
+          kwargs: {
+            fields: [
+              "id", "name", "email", "phone",
+              "street", "street2", "city", "zip", "country_id",
+              "partner_latitude", "partner_longitude", "create_date", "image_1920"
+            ],
+            offset,
+            limit,
+            order: "create_date desc",
+          },
+        },
+      },
+      { headers }
+    );
+
+    if (response.data.error) {
+      throw new Error("Odoo JSON-RPC error");
+    }
+
+    const partners = response.data.result || [];
+
+    return partners.map((p) => ({
+      id: p.id,
+      name: p.name || "",
+      email: p.email || "",
+      phone: p.phone || "",
+      address: [
+        p.street,
+        p.street2,
+        p.city,
+        p.zip,
+        p.country_id && Array.isArray(p.country_id) ? p.country_id[1] : ""
+      ].filter(Boolean).join(", "),
+      latitude: p.partner_latitude || 0,
+      longitude: p.partner_longitude || 0,
+      image: p.image_1920 || null,
+    }));
+  } catch (error) {
+    console.error("fetchNewCustomers error:", error);
+    throw error;
+  }
+};
+
+// Update customer qualification status
+export const updateCustomerQualification = async ({ customerId, isQualified }) => {
+  try {
+    const headers = await getOdooAuthHeaders();
+    const payload = {
+      is_qualified: isQualified,
+    };
+    if (isQualified) {
+      const today = new Date().toISOString().split('T')[0];
+      payload.qualification_date = today;
+    }
+
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: "2.0",
+        method: "call",
+        params: {
+          model: "res.partner",
+          method: "write",
+          args: [[customerId], payload],
+          kwargs: {},
+        },
+      },
+      { headers }
+    );
+
+    if (response.data.error) {
+      throw new Error("Odoo JSON-RPC error");
+    }
+
+    return response.data.result;
+  } catch (error) {
+    console.error("updateCustomerQualification error:", error);
+    throw error;
+  }
+};
+
+// Update customer location (GPS)
+export const updateCustomerLocation = async ({ customerId, latitude, longitude }) => {
+  try {
+    const headers = await getOdooAuthHeaders();
+
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: "2.0",
+        method: "call",
+        params: {
+          model: "res.partner",
+          method: "write",
+          args: [[customerId], {
+            geo_lat: latitude,
+            geo_lng: longitude,
+            location_last_updated: new Date().toISOString(),
+          }],
+          kwargs: {},
+        },
+      },
+      { headers }
+    );
+
+    if (response.data.error) {
+      throw new Error("Odoo JSON-RPC error");
+    }
+
+    return response.data.result;
+  } catch (error) {
+    console.error("updateCustomerLocation error:", error);
     throw error;
   }
 };
@@ -7426,6 +7858,32 @@ export const updateCustomerVisitOdoo = async (visitId, data) => {
     return result;
   } catch (err) {
     console.error('updateCustomerVisitOdoo error:', err?.message || err);
+    throw err;
+  }
+};
+
+export const markCustomerVisitAsDoneOdoo = async (visitId) => {
+  try {
+    const headers = await ensureOdooSession();
+    const { result } = await callOdooWithModelFallback(
+      VISIT_MODELS, 'write', [[visitId], { state: 'done' }], {}, headers
+    );
+    return result;
+  } catch (err) {
+    console.error('markCustomerVisitAsDoneOdoo error:', err?.message || err);
+    throw err;
+  }
+};
+
+export const resetCustomerVisitToDraftOdoo = async (visitId) => {
+  try {
+    const headers = await ensureOdooSession();
+    const { result } = await callOdooWithModelFallback(
+      VISIT_MODELS, 'write', [[visitId], { state: 'draft' }], {}, headers
+    );
+    return result;
+  } catch (err) {
+    console.error('resetCustomerVisitToDraftOdoo error:', err?.message || err);
     throw err;
   }
 };

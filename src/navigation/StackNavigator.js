@@ -5,6 +5,7 @@ import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import AppNavigator from "./AppNavigator";
 import { ProductsScreen, SplashScreen } from "@screens";
 import { OptionsScreen } from "@screens/Home/Options";
+import { CustomersPage1Screen, CustomersPage2Screen, CustomerCategoryScreen, LeadsListScreen, CreateCustomerScreen } from "@screens/Home/Options/Customers";
 import { VehicleTrackingScreen, VehicleTrackingForm } from "@screens/Home/Options/VehicleTracking";
 import { VehicleMaintenanceScreen, VehicleMaintenanceForm } from "@screens/Home/Options/VehicleMaintenance";
 import { StaffTrackingScreen, StaffTrackingForm, StaffTrackingDetails, UserLiveLocation, MyLocation } from "@screens/Home/Options/StaffTracking";
@@ -358,6 +359,31 @@ const StackNavigator = () => {
       <Stack.Screen
         name="CustomerScreen"
         component={CustomerScreen}
+        options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="CustomersPage1Screen"
+        component={CustomersPage1Screen}
+        options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="CustomersPage2Screen"
+        component={CustomersPage2Screen}
+        options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="CustomerCategoryScreen"
+        component={CustomerCategoryScreen}
+        options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="LeadsListScreen"
+        component={LeadsListScreen}
+        options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="CreateCustomerScreen"
+        component={CreateCustomerScreen}
         options={{ headerShown: false }}
       />
       <Stack.Screen

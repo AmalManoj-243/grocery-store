@@ -10,8 +10,11 @@ import { LoadingButton } from '@components/common/Button';
 import { ConfirmationModal } from '@components/Modal';
 import { showToast } from '@utils/common';
 import { NavigationHeader } from '@components/Header';
+import useAuthStore from '@stores/auth/useAuthStore';
 
 const VisitPlanDetails = ({ navigation, route }) => {
+  const user = useAuthStore((state) => state.user);
+  const isAdmin = user?.is_admin || false;
 
   const { id } = route?.params;
   const [details, setDetails] = useState({});
@@ -83,7 +86,7 @@ const VisitPlanDetails = ({ navigation, route }) => {
           numberOfLines={5}
           textAlignVertical="top"
         />
-        {showButton.approveButton &&
+        {showButton.approveButton && isAdmin &&
           <LoadingButton
             width="50%"
             alignSelf="center"
