@@ -11,8 +11,7 @@ const CarouselPagination = () => {
         { image: require('@assets/images/Home/Banner/banner_phone_2.jpg') },
         { image: require('@assets/images/Home/Banner/banner_phone_3.jpg') },
         { image: require('@assets/images/Home/Banner/banner_phone_4.jpg') },
-        { image: require('@assets/images/Home/Banner/banner_phone_5.jpg') },
-        { image: require('@assets/images/Home/Banner/banner_phone_6.jpg') }
+        { image: require('@assets/images/Home/Banner/banner_phone_5.jpg') }
     ];
     const carouselMargin = 8;
 

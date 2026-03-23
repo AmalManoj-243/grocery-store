@@ -1,5 +1,5 @@
 // Cancel a vehicle tracking trip in Odoo by updating trip_cancel to true
-export const cancelVehicleTrackingTripOdoo = async ({ tripId, username = 'admin', password = 'admin', db = DEFAULT_VEHICLE_TRACKING_DB } = {}) => {
+export const cancelVehicleTrackingTripOdoo = async ({ tripId, username = DEFAULT_VEHICLE_TRACKING_USERNAME, password = DEFAULT_VEHICLE_TRACKING_PASSWORD, db = DEFAULT_VEHICLE_TRACKING_DB } = {}) => {
   const baseUrl = (VEHICLE_TRACKING_BASE_URL || '').replace(/\/$/, '');
   if (!tripId) {
     throw new Error('Trip ID is required to cancel a trip');
@@ -183,7 +183,7 @@ export const fetchSourcesOdoo = async ({ offset = 0, limit = 50, searchText = ""
 };
 // Create vehicle tracking trip in Odoo (test-vehicle DB) using JSON-RPC
 // Create vehicle tracking trip in Odoo (test-vehicle DB) using JSON-RPC
-export const createVehicleTrackingTripOdoo = async ({ payload, username = 'admin', password = 'admin', db = DEFAULT_VEHICLE_TRACKING_DB } = {}) => {
+export const createVehicleTrackingTripOdoo = async ({ payload, username = DEFAULT_VEHICLE_TRACKING_USERNAME, password = DEFAULT_VEHICLE_TRACKING_PASSWORD, db = DEFAULT_VEHICLE_TRACKING_DB } = {}) => {
   const baseUrl = (VEHICLE_TRACKING_BASE_URL || '').replace(/\/$/, '');
   // Defensive: ensure payload is a valid object
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
@@ -469,11 +469,11 @@ import axios from "axios";
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system';
 import ODOO_BASE_URL, { DEFAULT_ODOO_DB, DEFAULT_USERNAME, DEFAULT_PASSWORD } from '@api/config/odooConfig';
-import VEHICLE_TRACKING_BASE_URL, { DEFAULT_VEHICLE_TRACKING_DB } from '@api/config/vehicleTrackingConfig';
+import VEHICLE_TRACKING_BASE_URL, { DEFAULT_VEHICLE_TRACKING_DB, DEFAULT_VEHICLE_TRACKING_USERNAME, DEFAULT_VEHICLE_TRACKING_PASSWORD } from '@api/config/vehicleTrackingConfig';
 // Helper: Authenticate to vehicle tracking Odoo DB and return session cookie
-export const loginVehicleTrackingOdoo = async ({ username = 'admin', password = 'admin', db = DEFAULT_VEHICLE_TRACKING_DB } = {}) => {
+export const loginVehicleTrackingOdoo = async ({ username = DEFAULT_VEHICLE_TRACKING_USERNAME, password = DEFAULT_VEHICLE_TRACKING_PASSWORD, db = DEFAULT_VEHICLE_TRACKING_DB } = {}) => {
   const baseUrl = (VEHICLE_TRACKING_BASE_URL || '').replace(/\/$/, '');
-  // If a cookie for an already-logged-in Odoo session is stored, reuse it
+  // Since vehicle tracking uses the same Odoo server, reuse the existing session cookie
   try {
     const stored = await AsyncStorage.getItem('odoo_cookie');
     if (stored) {
@@ -599,6 +599,7 @@ export const fetchProductsOdoo = async ({ offset, limit, searchText, categoryId 
               "default_code",    // internal reference
               "uom_id",          // many2one [id, name]
               "image_128",       // product image
+              "taxes_id",        // customer taxes
             ],
             limit: odooLimit,
             order: "name asc",
@@ -615,6 +616,30 @@ export const fetchProductsOdoo = async ({ offset, limit, searchText, categoryId 
 
     const products = response.data.result || [];
 
+    // Fetch tax rates for all unique tax IDs
+    const allTaxIds = [...new Set(products.flatMap(p => p.taxes_id || []))];
+    let taxMap = {};
+    if (allTaxIds.length > 0) {
+      try {
+        const taxResp = await axios.post(
+          `${ODOO_BASE_URL}/web/dataset/call_kw`,
+          {
+            jsonrpc: '2.0', method: 'call',
+            params: {
+              model: 'account.tax',
+              method: 'read',
+              args: [allTaxIds],
+              kwargs: { fields: ['id', 'name', 'amount', 'amount_type', 'price_include'] },
+            },
+          },
+          { headers }
+        );
+        (taxResp.data?.result || []).forEach(t => {
+          taxMap[t.id] = { name: t.name, amount: t.amount, amount_type: t.amount_type, price_include: t.price_include };
+        });
+      } catch (e) { console.warn('[fetchProductsOdoo] Could not fetch tax details:', e?.message); }
+    }
+
     // 🔹 Shape to match existing ProductsList expectations
     return products.map((p) => {
       // If Odoo returned the image as base64 (image_128), prefer using a data URI
@@ -623,6 +648,14 @@ export const fetchProductsOdoo = async ({ offset, limit, searchText, categoryId 
       const imageUrl = hasBase64
         ? `data:image/png;base64,${p.image_128}`
         : `${baseUrl}/web/image?model=product.product&id=${p.id}&field=image_128`;
+
+      // Calculate total tax percentage for this product
+      const productTaxIds = p.taxes_id || [];
+      const productTaxes = productTaxIds.map(tid => taxMap[tid]).filter(Boolean);
+      const taxPercent = productTaxes.reduce((sum, t) => {
+        if (t.amount_type === 'percent') return sum + (t.amount || 0);
+        return sum;
+      }, 0);
 
       return {
         id: p.id,
@@ -634,6 +667,8 @@ export const fetchProductsOdoo = async ({ offset, limit, searchText, categoryId 
         uom: p.uom_id
           ? { uom_id: p.uom_id[0], uom_name: p.uom_id[1] }
           : null,
+        tax_percent: taxPercent,
+        taxes: productTaxes,
       };
     });
   } catch (error) {
@@ -825,6 +860,35 @@ export const fetchCategoriesOdoo = async ({ offset = 0, limit = 50, searchText =
   }
 };
 
+// Fetch product categories (lightweight, for filter chips)
+export const fetchProductCategoriesOdoo = async () => {
+  try {
+    const headers = await getOdooAuthHeaders();
+    const response = await axios.post(
+      `${ODOO_BASE_URL}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          model: 'product.category',
+          method: 'search_read',
+          args: [[]],
+          kwargs: { fields: ['id', 'name'], limit: 200, order: 'name asc' },
+        },
+      },
+      { headers }
+    );
+    if (response.data.error) {
+      console.error('[fetchProductCategories] error:', response.data.error?.data?.message);
+      return [];
+    }
+    return (response.data.result || []).map(c => ({ id: c.id, name: c.name || '' }));
+  } catch (error) {
+    console.error('[fetchProductCategories] error:', error?.message || error);
+    return [];
+  }
+};
+
 // Fetch detailed product information for a single Odoo product id
 export const fetchProductDetailsOdoo = async (productId) => {
   try {
@@ -868,7 +932,10 @@ export const fetchProductDetailsOdoo = async (productId) => {
         params: {
           model: 'stock.quant',
           method: 'search_read',
-          args: [[['product_id', '=', productId]]],
+          args: [[
+            ['product_id', '=', productId],
+            ['location_id.usage', '=', 'internal'],
+          ]],
           kwargs: {
             fields: ['location_id', 'quantity'],
           },
@@ -879,11 +946,13 @@ export const fetchProductDetailsOdoo = async (productId) => {
 
     let inventory_ledgers = [];
     if (quantResponse.data && quantResponse.data.result) {
-      inventory_ledgers = quantResponse.data.result.map(q => ({
-        warehouse_id: Array.isArray(q.location_id) ? q.location_id[0] : null,
-        warehouse_name: Array.isArray(q.location_id) ? q.location_id[1] : '',
-        total_warehouse_quantity: q.quantity,
-      }));
+      inventory_ledgers = quantResponse.data.result
+        .filter(q => q.quantity !== 0)
+        .map(q => ({
+          warehouse_id: Array.isArray(q.location_id) ? q.location_id[0] : null,
+          warehouse_name: Array.isArray(q.location_id) ? q.location_id[1] : '',
+          total_warehouse_quantity: q.quantity,
+        }));
     }
 
     // 3. Shape and return
@@ -2074,7 +2143,7 @@ export const fetchWarehousesOdoo = async () => {
           model: 'stock.warehouse',
           method: 'search_read',
           args: [[]],
-          kwargs: { fields: ['id', 'name', 'code'], limit: 50 },
+          kwargs: { fields: ['id', 'name', 'code', 'company_id'], limit: 50 },
         },
       },
       { headers }
@@ -2083,7 +2152,11 @@ export const fetchWarehousesOdoo = async () => {
       console.error('fetchWarehousesOdoo error:', response.data.error);
       return [];
     }
-    return (response.data.result || []).map(w => ({ id: w.id, name: w.name, code: w.code, label: w.name }));
+    return (response.data.result || []).map(w => ({
+      id: w.id, name: w.name, code: w.code, label: w.name,
+      company_id: Array.isArray(w.company_id) ? w.company_id[0] : w.company_id,
+      company_name: Array.isArray(w.company_id) ? w.company_id[1] : '',
+    }));
   } catch (error) {
     console.error('fetchWarehousesOdoo error:', error?.message || error);
     return [];
@@ -2363,7 +2436,7 @@ export const discoverEasySalesFieldsOdoo = async () => {
 };
 
 // Create an easy.sales record
-export const createEasySaleOdoo = async ({ partnerId, warehouseId, paymentMethodId, customerRef, orderLines }) => {
+export const createEasySaleOdoo = async ({ partnerId, warehouseId, warehouseCompanyId, paymentMethodId, customerRef, orderLines, customerSignature }) => {
   try {
     const { headers, baseUrl } = await authenticateOdoo();
 
@@ -2388,6 +2461,7 @@ export const createEasySaleOdoo = async ({ partnerId, warehouseId, paymentMethod
     if (warehouseId && fieldNames.includes('warehouse_id')) vals.warehouse_id = warehouseId;
     if (paymentMethodId && paymentField) vals[paymentField] = paymentMethodId;
     if (customerRef && refField) vals[refField] = customerRef;
+    if (customerSignature && fieldNames.includes('customer_signature')) vals.customer_signature = customerSignature;
 
     // Build order lines
     if (lineField && orderLines && orderLines.length > 0) {
@@ -2422,6 +2496,25 @@ export const createEasySaleOdoo = async ({ partnerId, warehouseId, paymentMethod
 
     console.log('[EasySales] Creating with vals:', JSON.stringify(vals).substring(0, 500));
 
+    // Pass allowed_company_ids — warehouse company first (sets env.company), then all others for journal/record access
+    const createKwargs = {};
+    if (warehouseCompanyId) {
+      try {
+        const compResp = await axios.post(
+          `${baseUrl}/web/dataset/call_kw`,
+          {
+            jsonrpc: '2.0', method: 'call',
+            params: { model: 'res.company', method: 'search_read', args: [[]], kwargs: { fields: ['id'], limit: 100 } },
+          },
+          { headers }
+        );
+        const allIds = (compResp.data?.result || []).map(c => c.id);
+        createKwargs.context = { allowed_company_ids: [warehouseCompanyId, ...allIds.filter(id => id !== warehouseCompanyId)] };
+      } catch (e) {
+        createKwargs.context = { allowed_company_ids: [warehouseCompanyId] };
+      }
+    }
+
     const response = await axios.post(
       `${baseUrl}/web/dataset/call_kw`,
       {
@@ -2431,7 +2524,7 @@ export const createEasySaleOdoo = async ({ partnerId, warehouseId, paymentMethod
           model: 'easy.sales',
           method: 'create',
           args: [vals],
-          kwargs: {},
+          kwargs: createKwargs,
         },
       },
       { headers, withCredentials: true, timeout: 15000 }
@@ -2452,9 +2545,55 @@ export const createEasySaleOdoo = async ({ partnerId, warehouseId, paymentMethod
 };
 
 // Confirm an easy.sales record
-export const confirmEasySaleOdoo = async (saleId) => {
+export const confirmEasySaleOdoo = async (saleId, companyId = null) => {
   try {
     const { headers, baseUrl } = await authenticateOdoo();
+
+    // If no companyId passed, read company_id from the record first
+    let targetCompanyId = companyId;
+    if (!targetCompanyId) {
+      try {
+        const readResp = await axios.post(
+          `${baseUrl}/web/dataset/call_kw`,
+          {
+            jsonrpc: '2.0', method: 'call',
+            params: { model: 'easy.sales', method: 'read', args: [[saleId]], kwargs: { fields: ['company_id'] } },
+          },
+          { headers }
+        );
+        const rec = readResp.data?.result?.[0];
+        if (rec?.company_id) {
+          targetCompanyId = Array.isArray(rec.company_id) ? rec.company_id[0] : rec.company_id;
+        }
+      } catch (e) { console.warn('[EasySales] Could not read company_id:', e?.message); }
+    }
+
+    // Fetch all companies the user has access to
+    let allCompanyIds = [1]; // fallback to "My Company"
+    try {
+      const compResp = await axios.post(
+        `${baseUrl}/web/dataset/call_kw`,
+        {
+          jsonrpc: '2.0', method: 'call',
+          params: { model: 'res.company', method: 'search_read', args: [[]], kwargs: { fields: ['id'], limit: 100 } },
+        },
+        { headers }
+      );
+      const companies = compResp.data?.result || [];
+      if (companies.length > 0) {
+        allCompanyIds = companies.map(c => c.id);
+      }
+    } catch (e) { console.warn('[EasySales] Could not fetch companies:', e?.message); }
+
+    // Put the target company first (sets env.company), include all others for journal access
+    const companyIds = targetCompanyId
+      ? [targetCompanyId, ...allCompanyIds.filter(id => id !== targetCompanyId)]
+      : allCompanyIds;
+
+    const kwargs = {
+      context: { allowed_company_ids: companyIds },
+    };
+
     const response = await axios.post(
       `${baseUrl}/web/dataset/call_kw`,
       {
@@ -2464,10 +2603,10 @@ export const confirmEasySaleOdoo = async (saleId) => {
           model: 'easy.sales',
           method: 'action_confirm',
           args: [[saleId]],
-          kwargs: {},
+          kwargs,
         },
       },
-      { headers, withCredentials: true, timeout: 15000 }
+      { headers, withCredentials: true, timeout: 30000 }
     );
     if (response.data.error) {
       console.error('[EasySales] Confirm error:', response.data.error?.data?.message || response.data.error);
@@ -2636,11 +2775,12 @@ export const fetchVehiclesVehicleTracking = async ({ offset = 0, limit = 50, sea
         },
       },
       {
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(loginResp.cookies ? { Cookie: loginResp.cookies } : {}),
+        },
         withCredentials: true,
         timeout: 15000,
-        // If cookies available, set them
-        ...(loginResp.cookies ? { headers: { Cookie: loginResp.cookies } } : {}),
       }
     );
     if (response.data.error) {
@@ -3510,6 +3650,130 @@ export const fetchTaxesOdoo = async () => {
 // Sales Order API Functions
 // ============================================================
 
+// Fetch all sale.order records from Odoo
+export const fetchSaleOrdersOdoo = async ({ offset = 0, limit = 50, searchText = '' } = {}) => {
+  try {
+    const { headers, baseUrl } = await authenticateOdoo();
+    const domain = searchText
+      ? ['|', ['name', 'ilike', searchText], ['partner_id', 'ilike', searchText]]
+      : [];
+
+    // Fetch all companies for allowed_company_ids
+    let allCompanyIds = [1];
+    try {
+      const compResp = await axios.post(
+        `${baseUrl}/web/dataset/call_kw`,
+        { jsonrpc: '2.0', method: 'call', params: { model: 'res.company', method: 'search_read', args: [[]], kwargs: { fields: ['id'], limit: 100 } } },
+        { headers }
+      );
+      allCompanyIds = (compResp.data?.result || []).map(c => c.id);
+    } catch (e) { /* fallback */ }
+
+    const response = await axios.post(
+      `${baseUrl}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          model: 'sale.order',
+          method: 'search_read',
+          args: [domain],
+          kwargs: {
+            fields: ['id', 'name', 'partner_id', 'state', 'amount_total', 'amount_untaxed', 'amount_tax', 'date_order', 'invoice_status', 'company_id'],
+            limit, offset, order: 'id desc',
+            context: { allowed_company_ids: allCompanyIds },
+          },
+        },
+      },
+      { headers }
+    );
+    if (response.data.error) {
+      console.error('[SaleOrders] list error:', response.data.error?.data?.message || response.data.error);
+      return [];
+    }
+    const records = response.data.result || [];
+    console.log('[SaleOrders] Fetched', records.length, 'records');
+    return records;
+  } catch (error) {
+    console.error('[SaleOrders] fetchSaleOrders error:', error?.message || error);
+    return [];
+  }
+};
+
+// Fetch a single sale.order record by ID
+export const fetchSaleOrderDetailOdoo = async (orderId) => {
+  try {
+    const { headers, baseUrl } = await authenticateOdoo();
+
+    // Fetch all companies for allowed_company_ids
+    let allCompanyIds = [1];
+    try {
+      const compResp = await axios.post(
+        `${baseUrl}/web/dataset/call_kw`,
+        { jsonrpc: '2.0', method: 'call', params: { model: 'res.company', method: 'search_read', args: [[]], kwargs: { fields: ['id'], limit: 100 } } },
+        { headers }
+      );
+      allCompanyIds = (compResp.data?.result || []).map(c => c.id);
+    } catch (e) { /* fallback */ }
+
+    const response = await axios.post(
+      `${baseUrl}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          model: 'sale.order',
+          method: 'read',
+          args: [[orderId]],
+          kwargs: {
+            fields: ['id', 'name', 'partner_id', 'state', 'amount_total', 'amount_untaxed', 'amount_tax', 'date_order', 'warehouse_id', 'invoice_status', 'invoice_ids', 'order_line', 'company_id', 'currency_id', 'client_order_ref'],
+            context: { allowed_company_ids: allCompanyIds },
+          },
+        },
+      },
+      { headers }
+    );
+    if (response.data.error) {
+      console.error('[SaleOrders] detail error:', response.data.error?.data?.message || response.data.error);
+      return null;
+    }
+    const records = response.data.result || [];
+    if (records.length === 0) return null;
+
+    const record = records[0];
+
+    // Fetch order line details
+    if (record.order_line && record.order_line.length > 0) {
+      try {
+        const linesResp = await axios.post(
+          `${baseUrl}/web/dataset/call_kw`,
+          {
+            jsonrpc: '2.0', method: 'call',
+            params: {
+              model: 'sale.order.line',
+              method: 'read',
+              args: [record.order_line],
+              kwargs: {
+                fields: ['id', 'product_id', 'name', 'product_uom_qty', 'price_unit', 'price_subtotal', 'discount'],
+                context: { allowed_company_ids: allCompanyIds },
+              },
+            },
+          },
+          { headers }
+        );
+        record.order_lines_detail = linesResp.data?.result || [];
+      } catch (e) { record.order_lines_detail = []; }
+    } else {
+      record.order_lines_detail = [];
+    }
+
+    return record;
+  } catch (error) {
+    console.error('[SaleOrders] fetchSaleOrderDetail error:', error?.message || error);
+    return null;
+  }
+};
+
 // Create a Sale Order (Quotation) in Odoo
 export const createSaleOrderOdoo = async ({ partnerId, orderLines, warehouseId }) => {
   try {
@@ -3557,9 +3821,25 @@ export const createSaleOrderOdoo = async ({ partnerId, orderLines, warehouseId }
 };
 
 // Confirm a Sale Order (Quotation → Sale Order) in Odoo
-export const confirmSaleOrderOdoo = async (orderId) => {
+export const confirmSaleOrderOdoo = async (orderId, companyId = null) => {
   try {
     const { headers, baseUrl } = await authenticateOdoo();
+
+    // Fetch all companies for allowed_company_ids
+    let allCompanyIds = [1];
+    try {
+      const compResp = await axios.post(
+        `${baseUrl}/web/dataset/call_kw`,
+        { jsonrpc: '2.0', method: 'call', params: { model: 'res.company', method: 'search_read', args: [[]], kwargs: { fields: ['id'], limit: 100 } } },
+        { headers }
+      );
+      allCompanyIds = (compResp.data?.result || []).map(c => c.id);
+    } catch (e) { /* fallback */ }
+
+    const companyIds = companyId
+      ? [companyId, ...allCompanyIds.filter(id => id !== companyId)]
+      : allCompanyIds;
+
     const response = await axios.post(
       `${baseUrl}/web/dataset/call_kw`,
       {
@@ -3569,7 +3849,7 @@ export const confirmSaleOrderOdoo = async (orderId) => {
           model: 'sale.order',
           method: 'action_confirm',
           args: [[orderId]],
-          kwargs: {},
+          kwargs: { context: { allowed_company_ids: companyIds } },
         },
       },
       { headers, withCredentials: true, timeout: 15000 }
@@ -3586,10 +3866,102 @@ export const confirmSaleOrderOdoo = async (orderId) => {
   }
 };
 
-// Create Invoice from a confirmed Sale Order in Odoo
-export const createInvoiceFromQuotationOdoo = async (orderId) => {
+// Update order lines on a draft sale.order in Odoo
+// Changes: array of { lineId, qty, price_unit } to update, or { lineId, delete: true } to remove
+// Additions: array of { product_id, qty, price_unit } to add
+export const updateSaleOrderLinesOdoo = async (orderId, { changes = [], additions = [], deletions = [] } = {}) => {
   try {
     const { headers, baseUrl } = await authenticateOdoo();
+
+    // Fetch all companies
+    let allCompanyIds = [1];
+    try {
+      const compResp = await axios.post(
+        `${baseUrl}/web/dataset/call_kw`,
+        { jsonrpc: '2.0', method: 'call', params: { model: 'res.company', method: 'search_read', args: [[]], kwargs: { fields: ['id'], limit: 100 } } },
+        { headers }
+      );
+      allCompanyIds = (compResp.data?.result || []).map(c => c.id);
+    } catch (e) { /* fallback */ }
+
+    // Build order_line commands using Odoo's (0/1/2) command format
+    const lineCommands = [];
+
+    // Update existing lines: [1, lineId, { field: value }]
+    changes.forEach(ch => {
+      const vals = {};
+      if (ch.qty !== undefined) vals.product_uom_qty = ch.qty;
+      if (ch.price_unit !== undefined) vals.price_unit = ch.price_unit;
+      if (Object.keys(vals).length > 0) {
+        lineCommands.push([1, ch.lineId, vals]);
+      }
+    });
+
+    // Delete lines: [2, lineId, 0]
+    deletions.forEach(lineId => {
+      lineCommands.push([2, lineId, 0]);
+    });
+
+    // Add new lines: [0, 0, { product_id, product_uom_qty, price_unit }]
+    additions.forEach(add => {
+      lineCommands.push([0, 0, {
+        product_id: add.product_id,
+        product_uom_qty: add.qty || 1,
+        price_unit: add.price_unit || 0,
+      }]);
+    });
+
+    if (lineCommands.length === 0) return true;
+
+    const response = await axios.post(
+      `${baseUrl}/web/dataset/call_kw`,
+      {
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          model: 'sale.order',
+          method: 'write',
+          args: [[orderId], { order_line: lineCommands }],
+          kwargs: { context: { allowed_company_ids: allCompanyIds } },
+        },
+      },
+      { headers, withCredentials: true, timeout: 15000 }
+    );
+
+    if (response.data.error) {
+      console.error('[updateSaleOrderLines] error:', response.data.error?.data?.message || response.data.error);
+      throw new Error(response.data.error.data?.message || 'Failed to update order lines');
+    }
+
+    console.log('[updateSaleOrderLines] Updated order:', orderId);
+    return true;
+  } catch (error) {
+    console.error('[updateSaleOrderLines] error:', error?.message || error);
+    throw error;
+  }
+};
+
+// Create Invoice from a confirmed Sale Order in Odoo
+export const createInvoiceFromQuotationOdoo = async (orderId, companyId = null) => {
+  try {
+    const { headers, baseUrl } = await authenticateOdoo();
+
+    // Fetch all companies for allowed_company_ids
+    let allCompanyIds = [1];
+    try {
+      const compResp = await axios.post(
+        `${baseUrl}/web/dataset/call_kw`,
+        { jsonrpc: '2.0', method: 'call', params: { model: 'res.company', method: 'search_read', args: [[]], kwargs: { fields: ['id'], limit: 100 } } },
+        { headers }
+      );
+      allCompanyIds = (compResp.data?.result || []).map(c => c.id);
+    } catch (e) { /* fallback */ }
+
+    const companyIds = companyId
+      ? [companyId, ...allCompanyIds.filter(id => id !== companyId)]
+      : allCompanyIds;
+
+    const baseContext = { allowed_company_ids: companyIds };
 
     // First confirm the order if not already confirmed
     try {
@@ -3602,7 +3974,7 @@ export const createInvoiceFromQuotationOdoo = async (orderId) => {
             model: 'sale.order',
             method: 'action_confirm',
             args: [[orderId]],
-            kwargs: {},
+            kwargs: { context: baseContext },
           },
         },
         { headers, withCredentials: true, timeout: 15000 }
@@ -3623,7 +3995,7 @@ export const createInvoiceFromQuotationOdoo = async (orderId) => {
           model: 'sale.advance.payment.inv',
           method: 'create',
           args: [{ advance_payment_method: 'delivered' }],
-          kwargs: { context: { active_ids: [orderId], active_model: 'sale.order', active_id: orderId } },
+          kwargs: { context: { ...baseContext, active_ids: [orderId], active_model: 'sale.order', active_id: orderId } },
         },
       },
       { headers, withCredentials: true, timeout: 15000 }
@@ -3647,7 +4019,7 @@ export const createInvoiceFromQuotationOdoo = async (orderId) => {
           model: 'sale.advance.payment.inv',
           method: 'create_invoices',
           args: [[wizardId]],
-          kwargs: { context: { active_ids: [orderId], active_model: 'sale.order', active_id: orderId } },
+          kwargs: { context: { ...baseContext, active_ids: [orderId], active_model: 'sale.order', active_id: orderId } },
         },
       },
       { headers, withCredentials: true, timeout: 15000 }

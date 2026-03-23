@@ -10,7 +10,7 @@ import { useDataFetching, useDebouncedSearch } from '@hooks';
 import Text from '@components/Text';
 import { TouchableOpacity, ActivityIndicator, View } from 'react-native';
 import { COLORS, FONT_FAMILY } from '@constants/theme';
-import { Button, FABButton } from '@components/common/Button';
+import { Button } from '@components/common/Button';
 import CustomerAvatar from '@components/common/CustomerAvatar';
 
 const CustomerCategoryScreen = ({ navigation, route }) => {
@@ -129,7 +129,6 @@ const CustomerCategoryScreen = ({ navigation, route }) => {
       />
       <RoundedContainer>
         {renderCustomers()}
-        <FABButton onPress={() => navigation.navigate('CustomerFormTabs')} />
       </RoundedContainer>
     </SafeAreaView>
   );

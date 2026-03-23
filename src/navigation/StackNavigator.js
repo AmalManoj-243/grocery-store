@@ -67,6 +67,7 @@ import { PaymentForm, RegisterPaymentScreen } from '@screens/Home/Options/Paymen
 import { SpareManagementScreen, SpareRequestListScreen, SpareRequestForm, SpareRequestDetails, SpareIssueListScreen, SpareIssueForm, SpareReturnListScreen, SpareReturnForm } from '@screens/Home/Options/SpareManagement';
 import { EasySalesForm, EasySalesListScreen, EasySalesDetailScreen } from '@screens/Home/Options/EasySales';
 import { StockTransferScreen, StockTransferForm, StockTransferDetails } from '@screens/Home/Options/StockTransfer';
+import { SaleOrderListScreen, SaleOrderDetailScreen } from '@screens/Home/Options/SalesOrder';
 import { MobileRepairDashboard, MobileRepairScreen, MobileRepairForm, MobileRepairDetails, DiagnosisListScreen, RepairStepsListScreen, RepairStepDetailScreen, ProductListScreen } from '@screens/Home/Options/MobileRepair';
 
 const Stack = createNativeStackNavigator();
@@ -112,6 +113,16 @@ const StackNavigator = () => {
       <Stack.Screen
         name="DirectInvoiceScreen"
         component={DirectInvoiceScreen}
+        options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="SaleOrderListScreen"
+        component={SaleOrderListScreen}
+        options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="SaleOrderDetailScreen"
+        component={SaleOrderDetailScreen}
         options={{ headerShown: false }}
       />
       <Stack.Screen

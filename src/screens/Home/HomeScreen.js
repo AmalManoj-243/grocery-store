@@ -149,54 +149,37 @@ const HomeScreen = ({ navigation }) => {
         {/* Carousel */}
         <CarouselPagination />
 
-        {/* Section */}
+        {/* Quick Actions */}
         <View
           style={{
             flexDirection: "row",
-            justifyContent: "space-between",
-            marginHorizontal: 8,
+            justifyContent: "space-evenly",
+            marginHorizontal: 12,
+            marginTop: 8,
           }}
         >
           <ImageContainer
+            source={require("@assets/images/Home/section/customer.png")}
+            onPress={() => navigateToScreen("SalesOrderChoice")}
+            backgroundColor="#4CAF50"
+            title="Sales Order"
+          />
+          <ImageContainer
             source={require("@assets/images/Home/section/inventory_management.png")}
             onPress={() => navigateToScreen("InventoryScreen")}
-            backgroundColor="#f37021"
-            title="INVMGT"
+            backgroundColor="#2196F3"
+            title="Inventory"
           />
           <ImageContainer
             source={require("@assets/images/Home/section/services.png")}
             onPress={() => navigateToScreen("ServicesScreen")}
-            backgroundColor="#f37021"
+            backgroundColor="#FF9800"
             title="Services"
-          />
-          <ImageContainer
-            source={require("@assets/images/Home/section/customer.png")}
-            onPress={() => navigateToScreen("SalesOrderChoice")}
-            backgroundColor="#f37021"
-            title="Sales Order"
           />
         </View>
 
-        {/* Bottom sheet */}
-        <BottomSheet snapPoints={snapPoints}>
-          {/* Product list header */}
-          <ListHeader title="Categories" />
-          {/* flatlist */}
-          <BottomSheetFlatList
-            data={formatData(data, 3)}
-            numColumns={3}
-            initialNumToRender={5}
-            renderItem={renderItem}
-            keyExtractor={(item, index) => index.toString()}
-            contentContainerStyle={{ paddingBottom: "25%" }}
-            onEndReached={handleLoadMore}
-            showsVerticalScrollIndicator={false}
-            onEndReachedThreshold={0.1}
-            ListFooterComponent={
-              loading && <ActivityIndicator size="large" color="#0000ff" />
-            }
-          />
-        </BottomSheet>
+
+
         <OverlayLoader visible={detailLoading} />
       </RoundedContainer>
     </SafeAreaView>

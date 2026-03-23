@@ -15,6 +15,7 @@ import { useProductStore } from '@stores/product';
 import { useCurrencyStore } from '@stores/currency';
 import { Ionicons, AntDesign } from '@expo/vector-icons';
 import { format } from 'date-fns';
+
 import {
   fetchEasySalesPaymentMethodsOdoo,
   fetchWarehousesOdoo,
@@ -44,6 +45,7 @@ const EasySalesForm = ({ navigation }) => {
   const [customerRef, setCustomerRef] = useState('');
   const [date] = useState(new Date());
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [scrollEnabled, setScrollEnabled] = useState(true);
 
   // Dropdown state
   const [paymentMethods, setPaymentMethods] = useState([]);
@@ -74,7 +76,7 @@ const EasySalesForm = ({ navigation }) => {
         fetchWarehousesOdoo(),
       ]);
       setPaymentMethods(pmData.map(pm => ({ id: pm.id, label: pm.name, is_default: pm.is_default })));
-      setWarehouses(warehouseData.map(w => ({ id: w.id, label: w.name, code: w.code })));
+      setWarehouses(warehouseData.map(w => ({ id: w.id, label: w.name, code: w.code, company_id: w.company_id })));
       // Auto-select default payment method if available
       const defaultPm = pmData.find(pm => pm.is_default);
       if (defaultPm) {
@@ -82,7 +84,7 @@ const EasySalesForm = ({ navigation }) => {
       }
       // Auto-select first warehouse if available
       if (warehouseData.length > 0) {
-        setWarehouse({ id: warehouseData[0].id, label: warehouseData[0].name });
+        setWarehouse({ id: warehouseData[0].id, label: warehouseData[0].name, company_id: warehouseData[0].company_id });
       }
     };
     loadData();
@@ -169,6 +171,7 @@ const EasySalesForm = ({ navigation }) => {
         partnerId: customerId,
         orderLines,
         warehouseId: warehouse?.id || undefined,
+        warehouseCompanyId: warehouse?.company_id || undefined,
         paymentMethodId: paymentMethod?.id || undefined,
         customerRef: customerRef || undefined,
       });
@@ -241,7 +244,7 @@ const EasySalesForm = ({ navigation }) => {
   return (
     <SafeAreaView>
       <NavigationHeader title="Easy Sales" onBackPress={() => navigation.goBack()} />
-      <RoundedScrollContainer>
+      <RoundedScrollContainer scrollEnabled={scrollEnabled}>
 
         {/* Form Fields */}
         <View style={styles.sectionCard}>

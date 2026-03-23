@@ -1,8 +1,8 @@
-import React, { useEffect, useCallback } from 'react';
-import { View, TouchableOpacity } from 'react-native';
+import React, { useEffect, useCallback, useState } from 'react';
+import { View, TouchableOpacity, ScrollView, StyleSheet as RNStyleSheet } from 'react-native';
 import { NavigationHeader } from '@components/Header';
 import { ProductsList } from '@components/Product';
-import { fetchProductsOdoo, fetchProductByBarcodeOdoo } from '@api/services/generalApi';
+import { fetchProductsOdoo, fetchProductByBarcodeOdoo, fetchProductCategoriesOdoo } from '@api/services/generalApi';
 import { useIsFocused, useFocusEffect } from '@react-navigation/native';
 import { FlashList } from '@shopify/flash-list';
 import { formatData } from '@utils/formatters';
@@ -14,35 +14,53 @@ import useDataFetching from '@hooks/useDataFetching';
 import useDebouncedSearch from '@hooks/useDebouncedSearch';
 import { showToastMessage } from '@components/Toast';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { COLORS } from '@constants/theme';
+import { COLORS, FONT_FAMILY } from '@constants/theme';
+import Text from '@components/Text';
 
 const ProductsScreen = ({ navigation, route }) => {
-  const categoryId = route?.params?.id || '';
   const { fromCustomerDetails } = route.params || {};
-
   const isFocused = useIsFocused();
-
   const { data, loading, fetchData, fetchMoreData } = useDataFetching(fetchProductsOdoo);
 
+  const [categories, setCategories] = useState([]);
+  const [selectedCategoryId, setSelectedCategoryId] = useState(route?.params?.id || '');
+
   const { searchText, handleSearchTextChange } = useDebouncedSearch(
-    (text) => fetchData({ searchText: text, categoryId }),
+    (text) => fetchData({ searchText: text, categoryId: selectedCategoryId }),
     500
   );
 
+  // Load categories once
+  useEffect(() => {
+    const loadCategories = async () => {
+      try {
+        const cats = await fetchProductCategoriesOdoo();
+        setCategories(cats || []);
+      } catch (err) {
+        console.error('[ProductsScreen] categories error:', err);
+      }
+    };
+    loadCategories();
+  }, []);
+
   useFocusEffect(
     useCallback(() => {
-      fetchData({ searchText, categoryId });
-    }, [categoryId, searchText])
+      fetchData({ searchText, categoryId: selectedCategoryId });
+    }, [selectedCategoryId, searchText])
   );
 
   useEffect(() => {
-    if (isFocused) {
-      fetchData({ searchText, categoryId });
-    }
-  }, [isFocused, categoryId, searchText]);
+    if (isFocused) fetchData({ searchText, categoryId: selectedCategoryId });
+  }, [isFocused, selectedCategoryId, searchText]);
+
+  const handleCategoryPress = (catId) => {
+    const newId = selectedCategoryId === catId ? '' : catId;
+    setSelectedCategoryId(newId);
+    fetchData({ searchText, categoryId: newId });
+  };
 
   const handleLoadMore = () => {
-    fetchMoreData({ searchText, categoryId });
+    fetchMoreData({ searchText, categoryId: selectedCategoryId });
   };
 
   const handleScan = async (code) => {
@@ -91,9 +109,7 @@ const ProductsScreen = ({ navigation, route }) => {
   );
 
   const renderProducts = () => {
-    if (data.length === 0 && !loading) {
-      return renderEmptyState();
-    }
+    if (data.length === 0 && !loading) return renderEmptyState();
     return renderContent();
   };
 
@@ -110,6 +126,39 @@ const ProductsScreen = ({ navigation, route }) => {
           </TouchableOpacity>
         }
       />
+
+      {/* Category Chips */}
+      {categories.length > 0 && (
+        <View style={catStyles.container}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={catStyles.scrollContent}
+          >
+            <TouchableOpacity
+              style={[catStyles.chip, !selectedCategoryId && catStyles.chipActive]}
+              onPress={() => handleCategoryPress('')}
+            >
+              <Text style={[catStyles.chipText, !selectedCategoryId && catStyles.chipTextActive]}>All</Text>
+            </TouchableOpacity>
+            {categories.map((cat) => {
+              const isActive = selectedCategoryId === cat.id;
+              return (
+                <TouchableOpacity
+                  key={cat.id}
+                  style={[catStyles.chip, isActive && catStyles.chipActive]}
+                  onPress={() => handleCategoryPress(cat.id)}
+                >
+                  <Text style={[catStyles.chipText, isActive && catStyles.chipTextActive]} numberOfLines={1}>
+                    {cat.name}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
+      )}
+
       <RoundedContainer>
         {renderProducts()}
       </RoundedContainer>
@@ -117,5 +166,36 @@ const ProductsScreen = ({ navigation, route }) => {
     </SafeAreaView>
   );
 };
+
+const catStyles = RNStyleSheet.create({
+  container: {
+    backgroundColor: '#fff',
+    paddingVertical: 8,
+  },
+  scrollContent: {
+    paddingHorizontal: 12,
+    gap: 8,
+  },
+  chip: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 20,
+    backgroundColor: '#f0f0f0',
+    borderWidth: 1,
+    borderColor: '#e0e0e0',
+  },
+  chipActive: {
+    backgroundColor: COLORS.primaryThemeColor,
+    borderColor: COLORS.primaryThemeColor,
+  },
+  chipText: {
+    fontSize: 13,
+    fontFamily: FONT_FAMILY.urbanistSemiBold,
+    color: '#555',
+  },
+  chipTextActive: {
+    color: '#fff',
+  },
+});
 
 export default ProductsScreen;

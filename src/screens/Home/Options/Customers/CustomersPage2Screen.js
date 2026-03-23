@@ -184,19 +184,6 @@ const CustomersPage2Screen = ({ navigation }) => {
         >
           Active Customers
         </RNText>
-        <TouchableOpacity
-          onPress={() => navigation.navigate('CreateCustomerScreen')}
-          style={{
-            backgroundColor: COLORS.primary,
-            width: 40,
-            height: 40,
-            borderRadius: 20,
-            justifyContent: 'center',
-            alignItems: 'center',
-          }}
-        >
-          <AntDesign name="plus" size={24} color={COLORS.white} />
-        </TouchableOpacity>
       </View>
       <RoundedContainer>
         <FlatList

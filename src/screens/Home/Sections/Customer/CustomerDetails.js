@@ -94,24 +94,25 @@ const CustomerDetails = ({ navigation, route }) => {
     addProduct({ ...product, price: updatedPrice });
   };
 
-  // Calculate amounts
+  // Calculate amounts using actual product tax rates from Odoo
   const calculateAmounts = () => {
     let untaxedAmount = 0;
+    let taxAmount = 0;
     let totalQuantity = 0;
 
     products.forEach(product => {
-      untaxedAmount += product.price * product.quantity;
+      const lineUntaxed = product.price * product.quantity;
+      const taxRate = (product.tax_percent || 0) / 100;
+      untaxedAmount += lineUntaxed;
+      taxAmount += lineUntaxed * taxRate;
       totalQuantity += product.quantity;
     });
 
-    const taxRate = 0.05;
-    const taxedAmount = untaxedAmount * taxRate;
-    const totalAmount = untaxedAmount + taxedAmount;
-
-    return { untaxedAmount, taxedAmount, totalAmount, totalQuantity };
+    const totalAmount = untaxedAmount + taxAmount;
+    return { untaxedAmount, taxAmount, totalAmount, totalQuantity };
   };
 
-  const { untaxedAmount, taxedAmount, totalAmount, totalQuantity } = calculateAmounts();
+  const { untaxedAmount, taxAmount, totalAmount, totalQuantity } = calculateAmounts();
   // console.log("🚀 ~ CustomerDetails ~ totalQuantity:", totalQuantity)
 
   const renderItem = ({ item }) => (
@@ -311,8 +312,8 @@ const CustomerDetails = ({ navigation, route }) => {
                     <Text style={styles.footerLabel}>{untaxedAmount.toFixed(2)} {currency}</Text>
                   </View>
                   <View style={styles.footerRow}>
-                    <Text style={styles.footerLabel}>Taxed Amount:</Text>
-                    <Text style={styles.footerLabel}>{taxedAmount.toFixed(2)} {currency}</Text>
+                    <Text style={styles.footerLabel}>Taxes:</Text>
+                    <Text style={styles.footerLabel}>{taxAmount.toFixed(2)} {currency}</Text>
                   </View>
                   <View style={styles.footerRow}>
                     <Text style={styles.totalPriceLabel}>Total Amount:</Text>

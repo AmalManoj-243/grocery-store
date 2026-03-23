@@ -115,7 +115,6 @@ const CustomerScreen = ({ navigation, route }) => {
       />
       <RoundedContainer>
         {renderCustomers()}
-        <FABButton onPress={() => navigation.navigate('CustomerFormTabs')} />
       </RoundedContainer>
     </SafeAreaView>
   );

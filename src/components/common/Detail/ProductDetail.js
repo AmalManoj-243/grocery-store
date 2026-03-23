@@ -340,8 +340,9 @@ const ProductDetail = ({ navigation, route }) => {
 
   const handleAddToPosCart = () => {
     const { getCurrentCart, addProduct, setCurrentCustomer } = useProductStore.getState();
-    // ensure pos_guest cart owner
-    setCurrentCustomer('pos_guest');
+    const isSaleOrderEdit = fromCustomerDetails?.id?.toString().startsWith('__so_edit_');
+    // Set cart owner based on context
+    setCurrentCustomer(isSaleOrderEdit ? fromCustomerDetails.id : 'pos_guest');
 
     const currentProducts = getCurrentCart();
 
@@ -351,6 +352,7 @@ const ProductDetail = ({ navigation, route }) => {
       quantity: 1,
       price: details.cost ?? details.price ?? 0,
       imageUrl: details.image_url,
+      tax_percent: details.tax_percent || 0,
     };
 
     if (!newProduct.id) {
@@ -360,11 +362,15 @@ const ProductDetail = ({ navigation, route }) => {
 
     const exist = currentProducts.some((p) => p.id === newProduct.id);
     if (exist) {
-      showToastMessage('Product already added to POS cart');
+      showToastMessage('Product already added');
     } else {
       addProduct(newProduct);
-      showToastMessage('Added to POS cart');
-      navigation.goBack();
+      showToastMessage(isSaleOrderEdit ? 'Added to order lines' : 'Added to POS cart');
+      if (isSaleOrderEdit) {
+        navigation.pop(2); // skip POSProducts, go straight back to quotation
+      } else {
+        navigation.goBack();
+      }
     }
   };
 
@@ -511,7 +517,11 @@ const ProductDetail = ({ navigation, route }) => {
 
             <View style={{ flex: 1 }} />
             {route?.params?.fromPOS ? (
-              <Button title={'Add to POS Cart'} onPress={handleAddToPosCart} />
+              fromCustomerDetails?.id?.toString().startsWith('__so_edit_') ? (
+                <Button title={'Add to Order Lines'} onPress={handleAddToPosCart} />
+              ) : (
+                <Button title={'Add to POS Cart'} onPress={handleAddToPosCart} />
+              )
             ) : (
               <Button title={'Add Products'} onPress={handleAddProduct} />
             )}
